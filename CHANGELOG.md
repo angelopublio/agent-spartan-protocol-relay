@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.2...v0.1.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* scope agent names to the repository so two checkouts never collide ([27c8999](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/27c899977cc8840b871c8a0616cf6850386dc85a))
+
 ## [0.1.2](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.1...v0.1.2) (2026-11-27)
 
 
