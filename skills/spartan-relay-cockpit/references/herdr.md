@@ -47,16 +47,18 @@ Clearing the previous agent's context is not enough. The relay adopts a producer
 ## Running and watching the relay
 
 ```sh
-herdr pane run <relay-pane> "cd <repo> && spartan-relay spartan/tasks/NNNN-slug.md; echo RELAYNNNN-<run>-EXIT-\$?"
-herdr pane wait-output <relay-pane> --regex '(RELAYNNNN-<run>-EXIT-[0-9]+|⏸)' --source recent-unwrapped --lines 300
+herdr pane run <relay-pane> "cd <repo> && { spartan-relay spartan/tasks/NNNN-slug.md } always { echo RELAYNNNN-<run>-EXIT-\$? }"
+herdr pane wait-output <relay-pane> --regex '(RELAYNNNN-<run>-EXIT-[0-9]+|⏸|⏹)' --source recent-unwrapped --lines 300 --timeout 3600000
 herdr pane read <relay-pane> --source recent-unwrapped --lines 300
 ```
 
-The relay wait omits `--timeout`. Without a timeout, `herdr pane wait-output` blocks until the regex matches, and the relay bounds each round.
+The sentinel is in a zsh `always` block, not after a `;`, because the relay has to be stoppable. An interactive zsh that takes SIGINT abandons the rest of a `;` list, so `spartan-relay …; echo …` prints no sentinel after a `C-c` and a wait on that sentinel alone never ends. An `always` block runs anyway: `{ sleep 30 } always { echo "ALWAYS-EXIT-$?" }` prints `^CALWAYS-EXIT-130`. Verify this in an interactive pane only; a non-interactive zsh handles SIGINT differently, so a script proves nothing about it either way.
 
 Use a fresh sentinel each run: an old one stays in the scrollback and would match at once. Run the wait in the background so the cockpit stays responsive.
 
-Stop a running relay with `herdr pane send-keys <relay-pane> C-c`. Rerunning the same command resumes from the task file.
+Give the wait a `--timeout` rather than letting it block forever, and treat a timeout as "read the pane and wait again", never as the run having failed: one wait covers many rounds, so a task can outlast any timeout you pick. An hour is long enough that a timeout means something is wrong, and short enough that the cockpit does not hang on an end that prints nothing at all — the process killed outright, or the pane losing the sentinel. Both ordinary ends do print: the relay bounds every round, and it announces its own stop (`⏹`, exit 130).
+
+Stop a running relay with `herdr pane send-keys <relay-pane> C-c`. The relay prints one `⏹` line naming the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. That agent is not signalled and keeps working: let its round finish before you do anything with its pane. Rerunning the same command resumes from the task file.
 
 ## Agent state
 

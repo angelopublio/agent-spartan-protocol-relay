@@ -2,6 +2,7 @@
 // The core asks for panes, agents, prompts and output; this file answers in herdr terms.
 import { execFileSync } from "node:child_process";
 import { Stop, log } from "../../core/errors.mjs";
+import { stopIfSignalled } from "../../core/interrupt.mjs";
 import { hostForKind } from "../../core/hosts.mjs";
 import { modelArgs } from "../../core/bindings.mjs";
 import { captureBodyLines, capturedTheResponse } from "../../core/task.mjs";
@@ -43,6 +44,10 @@ function herdr(args, { raw = false } = {}) {
     if (raw) return out;
     return out.trim() ? JSON.parse(out) : {};
   } catch (e) {
+    // First, before anything classifies this as a herdr failure: a child killed by the signal
+    // that stopped the relay is how the relay learns it was stopped, and downstream a killed
+    // child is indistinguishable from a command that merely failed.
+    stopIfSignalled(e);
     if (e.code === "ENOENT") throw new Stop("herdr is not on PATH");
     const raw = String(e.stderr || e.stdout || e.message).trim();
     let parsed;
@@ -56,14 +61,30 @@ function herdr(args, { raw = false } = {}) {
   }
 }
 
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const park = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Every wait the relay makes blocks in a child process rather than parking this thread, so a
+// stop that arrives during one has a child to kill and is reported at once. A parked thread
+// can neither die of a signal — the relay's handler makes it non-fatal — nor observe one,
+// because a JavaScript handler only runs when the event loop does, so a `C-c` during the ten
+// seconds the relay waits for a round to settle would do nothing at all and the operator
+// would press it again to no effect. Without `sleep` on PATH the thread is parked and that
+// window comes back; nothing else changes.
+const sleep = (ms) => {
+  try {
+    execFileSync("sleep", [String(Math.max(0, ms) / 1000)], { stdio: "ignore" });
+  } catch (e) {
+    stopIfSignalled(e);
+    if (e.code === "ENOENT") park(ms);
+  }
+};
 
 function notify(title, body) {
   log(`⏸  ${title}: ${body}`);
   try {
     herdr(["notification", "show", title, "--body", body, "--sound", "request"]);
-  } catch {
-    /* a notification is a courtesy */
+  } catch (e) {
+    stopIfSignalled(e); // a notification is a courtesy; a stop is not
   }
 }
 
@@ -188,8 +209,8 @@ function release(agent) {
   if (!agent?.owned) return;
   try {
     herdr(["pane", "close", agent.pane]);
-  } catch {
-    /* already gone */
+  } catch (e) {
+    stopIfSignalled(e); // otherwise: already gone
   }
 }
 
@@ -209,6 +230,7 @@ function startAgent(state, host, mode, name, binding) {
       herdr(args);
       break;
     } catch (e) {
+      stopIfSignalled(e); // never retried, never rewritten as a startup failure
       if (e.code === "agent_not_ready") {
         waitForHuman(agent); // e.g. a trust-folder or update prompt at startup
         break;
@@ -263,7 +285,8 @@ function submitPendingPaste(agent, attempt) {
   let screen = "";
   try {
     screen = herdr(["agent", "read", agent.name, "--source", "recent", "--lines", "80"], { raw: true });
-  } catch {
+  } catch (e) {
+    stopIfSignalled(e);
     return false;
   }
   if (!hasPendingPaste(screen)) return false;
@@ -325,6 +348,7 @@ function runPrompt(agent, text, timeoutMs) {
     try {
       res = herdr(["agent", "prompt", agent.name, text, "--wait", "--timeout", String(timeoutMs)]);
     } catch (e) {
+      stopIfSignalled(e); // never rewritten as a prompt that failed on its own
       if (e.code === "agent_blocked" && attempt === 0) {
         waitForHuman(agent); // nothing was sent; send again once it is free
         continue;

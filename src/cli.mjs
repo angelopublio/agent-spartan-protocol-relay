@@ -1,4 +1,5 @@
 import { Stop, log } from "./core/errors.mjs";
+import { STOP_EXIT, STOP_MARKER, installStopHandler, stopMessage, stopSignalOf } from "./core/interrupt.mjs";
 import { run, repoRoot } from "./core/relay.mjs";
 import { agentNames, taskNumber, requireRole } from "./core/names.mjs";
 import fs from "node:fs";
@@ -130,6 +131,10 @@ export function main(argv) {
     if (e.code === "EPIPE") process.exit(0);
     throw e;
   });
+  // The one thing an operator stop needs to read: the round the relay last dispatched. It
+  // lives in this scope, which the run, the stop handler and the catch below already share,
+  // rather than anywhere a third reader could reach it.
+  let dispatch = null;
   try {
     if (argv[0] === "doctor") process.exit(doctor() ? 0 : 1);
     if (argv[0] === "workspace") return workspace(argv.slice(1));
@@ -140,8 +145,21 @@ export function main(argv) {
       process.stdout.write(`${USAGE}\n`);
       return;
     }
-    run(opts, herdrAdapter);
+    installStopHandler(() => dispatch); // for a stop with no child in flight to carry it
+    run(opts, herdrAdapter, (d) => {
+      dispatch = d;
+    });
   } catch (e) {
+    // A stop the failing call carried: the signal went to the whole foreground process group,
+    // so the child the round was blocked in died of it and said so, synchronously, in the
+    // same turn. This is checked before the Stop below because the failure that stop caused
+    // arrives as an ordinary Stop, and reporting it would hide the stop behind a defect
+    // nobody hit.
+    const signal = stopSignalOf(e);
+    if (signal) {
+      log(`${STOP_MARKER} ${stopMessage(signal, dispatch)}`);
+      process.exit(STOP_EXIT);
+    }
     if (e instanceof Stop) {
       log(`${e.ok ? "■" : "✋"} ${e.message}`);
       process.exit(e.ok ? 0 : 2);

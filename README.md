@@ -166,6 +166,10 @@ While Cursor waits on a background shell, it shows a `1 task` line under its inp
 
 The relay stops whenever a human decision is needed and leaves every pane open, so you can read what happened. Running the same command again continues from the task file.
 
+Each end has its own first character and exit code, so a watcher can tell them apart without reading the message: `■` and 0 for a completed task, `✋` and 2 for a run that stopped on something you have to decide, `⏹` and 130 for a run you stopped yourself.
+
+`C-c` in the relay pane, or closing that pane, stops the relay and nothing else. It prints one `⏹` line that names the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. The agent is never signalled: its round keeps running and is often worth keeping, so let it finish before you touch its pane. The stop itself writes nothing, and the relay never writes the task artifact, so the same command resumes from the handoff that file still holds. A second `C-c` while that line is being printed ends the process at once.
+
 | Message | What to do |
 | --- | --- |
 | `task completed` | Review the diff and commit. |
@@ -180,6 +184,7 @@ The relay stops whenever a human decision is needed and leaves every pane open, 
 | `never started working on the prompt` | Check the agent's pane. If it is idle, the invocation token is wrong for that host: set `token` in `hosts.json`. |
 | `did not finish within N min` | Look at the pane. Raise `--producer-timeout-min` or `--review-timeout-min` if the round was just long. |
 | `the outstanding handoff is a review … pass --producer` | More than one agent could be the producer. Name it with `--producer <agent-name-or-pane-id>`. |
+| `stopped by SIGINT` / `stopped by SIGTERM` | You stopped the relay. The agent it names keeps working; let its round finish, then rerun the same command. |
 
 ## `hosts.json`
 
