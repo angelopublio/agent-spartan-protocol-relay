@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.3...v0.1.4) (2026-11-28)
+
+
+### Bug Fixes
+
+* **relay:** announce an operator stop instead of dying in silence ([5ad38d4](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/5ad38d4800aabf5a6fc1c2e2d0ae26dc63d17faf))
+
 ## [0.1.3](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.2...v0.1.3) (2026-11-28)
 
 
