@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Stop, log } from "./errors.mjs";
+import { stopIfSignalled } from "./interrupt.mjs";
 import { loadHosts, resolveHost, withToken, CONFIG_NAME } from "./hosts.mjs";
 import { readBindings, bindingFor, modelArgs } from "./bindings.mjs";
 import { readTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse } from "./task.mjs";
@@ -27,7 +28,8 @@ function isIgnored(repo, dir) {
   try {
     execFileSync("git", ["-C", repo, "check-ignore", "-q", `${dir}/x`]);
     return true;
-  } catch {
+  } catch (e) {
+    stopIfSignalled(e); // a git killed by the stop is not an answer about .gitignore
     return false;
   }
 }
@@ -95,7 +97,10 @@ export function repoRoot(dir) {
   return execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-export function run(opts, adapter) {
+// `onDispatch` is the seam an operator stop reads: the run reports the round it is handing to
+// an agent, and null as soon as that round is back. It is a parameter rather than state this
+// module keeps, so only the caller that installed the stop handler can see it.
+export function run(opts, adapter, onDispatch = () => {}) {
   const taskPath = path.resolve(opts.task);
   if (!fs.existsSync(taskPath)) throw new Stop(`${opts.task} does not exist`);
   const repo = repoRoot(path.dirname(taskPath));
@@ -135,6 +140,21 @@ export function run(opts, adapter) {
     const host = resolveHost(hosts, binding.host);
     if (host !== advised) log(`!  the handoff recommends ${advised}, AGENTS.md binds ${host}; using ${host}`);
     return { host, binding };
+  };
+
+  // One dispatch. A stop has to name the agent that is still working, so the round is
+  // published before its prompt goes out and withdrawn once the agent is done: a stop between
+  // rounds must not name a pane whose agent has already finished.
+  //
+  // A round that ends in a failure is deliberately left published, with no `finally`. The
+  // signal that stops the relay also kills the child process the round is blocked in, so that
+  // round fails first and synchronously; withdrawing it there would leave the stop with
+  // nothing to name in exactly the case it exists for. The relay's own Stop for such a failure
+  // names the same pane, so nothing reads the record that stays behind.
+  const dispatch = (agent, record, prompt, timeoutMs) => {
+    onDispatch({ ...record, name: agent.name, pane: agent.pane, rel });
+    adapter.runPrompt(agent, prompt, timeoutMs);
+    onDispatch(null);
   };
 
   if (opts.dryRun) {
@@ -179,7 +199,7 @@ export function run(opts, adapter) {
           state.producer.role = action.role;
         }
         log(`→  ${action.id} ${action.role} on ${host}`);
-        adapter.runPrompt(state.producer, withToken(hosts, host, action.prompt), opts.producerTimeoutMs);
+        dispatch(state.producer, { id: action.id, doing: `the ${action.role} round` }, withToken(hosts, host, action.prompt), opts.producerTimeoutMs);
         const after = readTask(taskPath).meta;
         if (after.next_handoff_id === action.id && after.status === "active") {
           throw new Stop(`${action.role} finished but ${action.id} is still the outstanding handoff; read its pane ${state.producer.pane}`);
@@ -199,8 +219,9 @@ export function run(opts, adapter) {
       const reviewer = adapter.startAgent(state, host, "reviewer", names.for(arbiter ? "arbiter" : "reviewer"), binding);
       const before = treeFingerprint(repo);
       log(`→  ${action.id} ${action.role} (${arbiter ? `${action.reviewKind} arbitration` : `${action.reviewKind} review ${phase.cycle}/${opts.maxCycles}`}) on ${host}`);
-      adapter.runPrompt(
+      dispatch(
         reviewer,
+        { id: action.id, doing: arbiter ? `the ${action.reviewKind} arbitration` : `the ${action.reviewKind} review` },
         withToken(hosts, host, `${action.prompt}\n\nEnd your response with one final line that reads SPARTAN-VERDICT: followed by that verdict.`),
         opts.reviewTimeoutMs,
       );
@@ -241,7 +262,12 @@ export function run(opts, adapter) {
         arbiterBound: Boolean(state.bindings?.[`arbiter.${action.reviewKind}`]),
       });
       log(`→  persist ${action.id} (${authorization}) on ${state.producer.host}`);
-      adapter.runPrompt(state.producer, withToken(hosts, state.producer.host, persistPrompt({ rel, action, verdict, capture, authorization, next, arbiter })), opts.producerTimeoutMs);
+      dispatch(
+        state.producer,
+        { id: action.id, doing: "the round that persists it" },
+        withToken(hosts, state.producer.host, persistPrompt({ rel, action, verdict, capture, authorization, next, arbiter })),
+        opts.producerTimeoutMs,
+      );
       const after = readTask(taskPath).meta;
       if (after.handoff_id !== action.id) throw new Stop(`the persist round did not adopt ${action.id} (handoff_id is ${after.handoff_id}); read pane ${state.producer.pane}`);
       if (blocked) throw new Stop(blockedStop({ id: action.id, reviewKind: action.reviewKind, capture }));

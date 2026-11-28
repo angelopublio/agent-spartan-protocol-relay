@@ -17,9 +17,10 @@ You are the cockpit: the human's assistant in one workspace of a terminal multip
 ## Conducting a task
 
 1. **Plan.** Start a planner session with the binding's model and effort, and give it the goal in one sentence, the inputs, the human's decisions, and the write scope. Ask for a complete handoff envelope.
-2. **Relay.** When the task's `next_role` is `reviewer`, run `spartan-relay <task>` in the `relay` pane with an exit sentinel unique to this run, and wait for the sentinel or a pause marker (`⏸`). Never wait on a fixed number of trailing lines alone.
+2. **Relay.** When the task's `next_role` is `reviewer`, run `spartan-relay <task>` in the `relay` pane with an exit sentinel unique to this run, and wait for the sentinel, a pause marker (`⏸`) or a stop marker (`⏹`). Put the sentinel where a stopped relay still prints it; the backend reference gives the form. Never wait on a fixed number of trailing lines alone.
 3. **On a stop**, read the relay log and the task frontmatter:
    - `■ task completed`: verify, then follow the human's commit instructions.
+   - `⏹ stopped by SIGINT/SIGTERM`: the relay was stopped from outside, not by the task. The line names the outstanding handoff and the pane where the dispatched agent is still working; that agent was not signalled. Let its round finish, then rerun the same command.
    - `next role is human-operator`: find what the human must do, check it is safe, and hand it over ready to run.
    - An agent "never started", "finished but … still the outstanding handoff", or "did not adopt": check the agent's real state before assuming failure. If it is still working, wait for it to settle and rerun the relay. The task file, not the multiplexer's status, says whether a round advanced.
    - Blocked, an inconsistent envelope, or a working-tree change during review: report to the human with the evidence.
