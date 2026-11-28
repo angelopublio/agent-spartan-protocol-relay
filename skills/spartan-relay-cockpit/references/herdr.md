@@ -24,17 +24,23 @@ if [ -z "$P" ]; then
   P=$(herdr pane split <relay-pane> --direction right --ratio 0.6 --cwd <repo> --no-focus | jq -r .result.pane.pane_id)
   herdr pane rename "$P" planner
 fi
-herdr agent start sp-NNNN-owner --kind claude --pane "$P" --timeout 60000 -- --model <model> --effort <effort>
-herdr agent prompt sp-NNNN-owner "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ..."
+A=$(cd <repo> && spartan-relay agent-name NNNN owner)
+herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --model <model> --effort <effort>
+herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ..."
 ```
 
-Name it `sp-NNNN-owner`: the relay adopts that session as the task's producer.
+Take the name from `spartan-relay agent-name NNNN owner`, run in the repository, and never build it yourself. It prints one line, such as `sp-9kq2-0008-owner`: the prefix, a short hash of the repository, the task number, and the role. The relay adopts a session of exactly that name as the task's producer. The hash is in the name because herdr's agent-name registry is global to the machine while Spartan task numbers restart at 0001 in every repository, so two checkouts at the same task number would otherwise compete for one set of names. The command resolves the repository the way a run does, so its answer is the name the run looks for; a name assembled by hand is not.
+
+A session still carrying the older `sp-NNNN-owner` name is adopted as well, but only when its pane is working inside the repository. That name says nothing about which repository it belongs to and `herdr agent list` covers the whole machine, so before adopting under it the relay checks the session's own working directory; a session that reports none is not adopted under it. Starting the planner with the name the command prints avoids the question.
 
 `herdr agent start` refuses a pane that is not at its interactive shell prompt, so a reused pane needs the previous task's agent ended first:
 
 ```sh
-herdr pane send-keys <planner-pane> "/exit" Enter
+herdr pane send-text <planner-pane> "/exit"
+herdr pane send-keys <planner-pane> Enter
 ```
+
+`send-keys` takes key names only and rejects literal text with `unsupported key /exit`, so the slash command goes through `send-text` and only the Enter through `send-keys`.
 
 Clearing the previous agent's context is not enough. The relay adopts a producer by session name, so the pane must carry a session named for the new task, not an emptied session named for the old one. A reused pane still satisfies the fresh-execution-context rule: the session is new, only the pane is not.
 

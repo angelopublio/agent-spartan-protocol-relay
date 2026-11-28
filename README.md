@@ -11,7 +11,7 @@ Supported backend: [herdr](https://herdr.dev).
 | Path | What it is |
 | --- | --- |
 | `bin/spartan-relay.mjs` | The `spartan-relay` command. |
-| `src/core/` | Protocol logic: task envelopes, `AGENTS.md` bindings, review cycles, arbitration, persistence prompts. |
+| `src/core/` | Protocol logic: task envelopes, `AGENTS.md` bindings, agent-session names, review cycles, arbitration, persistence prompts. |
 | `src/adapters/herdr/` | Every herdr call: panes, agents, prompts, waits, output. |
 | `adapters/herdr/` | The herdr plugin: actions to open a repository's workspace, run the relay, open a cockpit pane, and install the Cursor detection fix. |
 | `skills/spartan-relay-cockpit/` | An agent skill for the cockpit: the assistant session that conducts tasks with the relay and calls you only for decisions. |
@@ -94,7 +94,13 @@ Effort `none` sends no effort argument.
    ```
 
    It focuses the repository's workspace when one exists, and otherwise creates it, named after the folder (or `--label <name>`), with a `cockpit` pane above a `relay` pane. Nothing is stored in the repository: everything the work needs is in `AGENTS.md` and `spartan/tasks/`, so a closed workspace, a new machine, or a cleared herdr session is one command away. herdr also restores its workspaces when it restarts. The plugin action **Spartan: open workspace for this repository** does the same from any pane.
-2. Start the planner with the model and effort its row binds, and run the first Spartan round, for example `/spartan <request>` in Claude Code. The round writes the task file and its first handoff.
+2. Start the planner with the model and effort its row binds, in a session named for the task so the relay adopts it, and run the first Spartan round, for example `/spartan <request>` in Claude Code. The round writes the task file and its first handoff.
+
+   ```sh
+   spartan-relay agent-name 0008 owner   # sp-9kq2-0008-owner
+   ```
+
+   Take the name from that command rather than writing it out; see [Agent names](#agent-names).
 3. In the `relay` pane, from the repository root:
 
    ```sh
@@ -106,7 +112,7 @@ Effort `none` sends no effort argument.
 
 The relay then works on its own:
 
-- It adopts your planner session as the producer and never closes it.
+- It adopts your planner session as the producer, by name, and never closes it.
 - Every review runs in a fresh read-only session with the bound model. The relay captures the verdict, closes the session, and hands the result to the producer, which records it in the task file.
 - A reviewer's result is read off its pane, and that read can come back holding only the host's collapsed pane: the echoed prompt, the verdict line and the footer, with none of the response. The relay reads the pane once more, and if the response is still missing it refuses the capture rather than hand the producer a verdict with no findings behind it. The round does not count against the phase, what was read is kept as `HX-NNN-<phase>-<review|arbitration>.not-captured.txt`, and the reviewer's pane stays open with the response still on it.
 - A review that returns `BLOCKED` stops the phase for you and did not review the work. The relay keeps that round as `HX-NNN-<phase>-<review|arbitration>.blocked-on-host.txt`, which the budget does not count, asks the producer to persist the verdict, and stops. Clearing the blocker leaves the phase with the budget it had.
@@ -120,6 +126,22 @@ When the task completes, review the diff and commit it yourself.
 ### With a cockpit
 
 The `spartan-relay-cockpit` skill turns an agent session in the `cockpit` pane into your assistant for the whole task: it starts the planner, runs and watches the relay, verifies what the agents deliver, and calls you only for a blocked task, a step only you can take, or a decision. Ask it, for example: *"use spartan-relay-cockpit to take task 0005 to completion"*. One cockpit serves one workspace and one account context.
+
+## Agent names
+
+Every session the relay starts or adopts is named `sp-<repository>-<task>-<role>`. The roles are `owner`, the session you or a cockpit starts for the task and the relay adopts; `producer`, a writable session the relay starts itself; and `reviewer` and `arbiter`, its read-only sessions. `spartan-relay agent-name <task> <role>` prints that one name, taking either a task number or a task file path and resolving the repository the way a run does:
+
+```sh
+spartan-relay agent-name 0008 owner   # sp-9kq2-0008-owner
+```
+
+Take a name from that command rather than writing it out; a name assembled by hand is one the run will not look for.
+
+`<repository>` is four characters of a digest of the repository's absolute path. It is part of the name because the multiplexer's agent-name registry is global to the machine, not scoped to a workspace, while Spartan task numbering restarts at 0001 in every repository. Without it, two checkouts working on task 0008 at the same time compete for one set of names: being refused with `agent_name_taken` before the run is the lucky outcome, and the same collision on a reviewer or producer name lands mid-run, after a phase has already been approved. The digest is taken from the path rather than the multiplexer's workspace id because a checkout keeps its path across restarts of the multiplexer and its workspace id does not. It carries the repository's identity and nothing else about it.
+
+Adoption also accepts the plain `sp-<task>-<role>` name, which the relay builds without a digest, so a session opened under that name is adopted rather than left beside a second producer. A session carrying the current name always wins.
+
+That plain name carries no repository, so a session is adopted under it only when the session's own working directory is inside the repository the run resolved, and a session that reports no working directory is not adopted under it at all. The multiplexer lists every agent on the machine, so without that scope the fallback would hand a run another checkout's session of the same task number, and this task's review results would be written into that repository's task file — a silent write into the wrong repository, which is worse than the refusal the digest replaces. The current name needs no such check: its digest already says which repository the session belongs to.
 
 ## Panes
 

@@ -1,5 +1,6 @@
 import { Stop, log } from "./core/errors.mjs";
-import { run } from "./core/relay.mjs";
+import { run, repoRoot } from "./core/relay.mjs";
+import { agentNames, taskNumber, requireRole } from "./core/names.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -14,6 +15,10 @@ Usage (inside a herdr pane, from the target repository):
   spartan-relay <spartan/tasks/NNNN-slug.md> [--producer <agent-or-pane>]
                 [--max-cycles 3] [--producer-timeout-min 60]
                 [--review-timeout-min 30] [--dry-run]
+  spartan-relay agent-name <task> <role>
+                                print the agent-session name for a task number and a
+                                role (owner, producer, reviewer or arbiter), as the
+                                run will look for it: sp-<repo-hash>-<task>-<role>
   spartan-relay setup [--yes]   install what is missing, asking before each step
   spartan-relay doctor          report what is ready and what is missing
   spartan-relay workspace [<dir>] [--label <name>]
@@ -90,6 +95,36 @@ function workspace(argv) {
   openWorkspace(root, label || path.basename(root));
 }
 
+export function parseAgentNameArgs(argv) {
+  const rest = [];
+  for (const a of argv) {
+    if (a.startsWith("-")) throw new Stop(`unknown option ${a}`);
+    rest.push(a);
+  }
+  if (rest.length !== 2) throw new Stop("usage: spartan-relay agent-name <task> <role>");
+  const [task, role] = rest;
+  const taskNo = taskNumber(task);
+  if (!taskNo) throw new Stop(`${task} does not name a task: give its four-digit number or its task file`);
+  return { task, taskNo, role: requireRole(role) };
+}
+
+// Prints the one name a run will look for, so neither a human nor a cockpit has to build it.
+// The repository is resolved exactly as a run resolves it — from the task file's folder when
+// that file exists, and otherwise from here, which is the same answer anywhere in the same
+// checkout — because the planner's session is named before its task file exists.
+function agentName(argv) {
+  const { task, taskNo, role } = parseAgentNameArgs(argv);
+  const file = path.resolve(task);
+  const from = fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? path.dirname(file) : process.cwd();
+  let repo;
+  try {
+    repo = repoRoot(from);
+  } catch {
+    throw new Stop(`${from} is not inside a Git repository; run this from the repository the task belongs to`);
+  }
+  process.stdout.write(`${agentNames(herdrAdapter.namePrefix, repo, taskNo).for(role)}\n`);
+}
+
 export function main(argv) {
   process.stdout.on("error", (e) => {
     if (e.code === "EPIPE") process.exit(0);
@@ -98,6 +133,7 @@ export function main(argv) {
   try {
     if (argv[0] === "doctor") process.exit(doctor() ? 0 : 1);
     if (argv[0] === "workspace") return workspace(argv.slice(1));
+    if (argv[0] === "agent-name") return agentName(argv.slice(1));
     if (argv[0] === "setup") process.exit(setup({ yes: argv.includes("--yes") }) ? 0 : 1);
     const opts = parseArgs(argv);
     if (opts.help) {

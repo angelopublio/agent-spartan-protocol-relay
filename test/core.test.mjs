@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { Stop } from "../src/core/errors.mjs";
 import { DEFAULT_HOSTS, resolveHost, hostForKind, withToken } from "../src/core/hosts.mjs";
 import { parseBindings, bindingFor, modelArgs } from "../src/core/bindings.mjs";
 import { parseTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse, MIN_CAPTURE_BODY_LINES } from "../src/core/task.mjs";
 import { afterReview, persistPrompt, blockedStop } from "../src/core/relay.mjs";
 import { reviewHistory, reviewCycle, readHistory, captureName, lostCaptureName, blockedCaptureName } from "../src/core/history.mjs";
-import { parseArgs } from "../src/cli.mjs";
+import { agentNames, repoHash, taskNumber, requireRole, REPO_HASH_LENGTH, NAME_ROLES } from "../src/core/names.mjs";
+import { parseArgs, parseAgentNameArgs } from "../src/cli.mjs";
 import { choosePaneSplit, MIN_AGENT_COLS } from "../src/adapters/herdr/adapter.mjs";
 
 const AGENTS = `# Repository
@@ -466,4 +469,167 @@ test("releasePolicy closes the relay's producer pane only on a completed task", 
   assert.equal(releasePolicy({ completed: true, producer: adopted }).close, false);
   assert.match(releasePolicy({ completed: true, producer: adopted }).reason, /your Cursor session sp-0001-owner/);
   assert.deepEqual(releasePolicy({ completed: true, producer: null }), { close: false, reason: null });
+});
+
+// The multiplexer's agent-name registry is global to the machine while Spartan task numbers
+// restart at 0001 in every repository, so a name built from the task number alone belongs to
+// no repository in particular and two checkouts at the same number compete for it.
+test("agent names carry a stable per-repository hash, so two checkouts never collide", () => {
+  const one = agentNames("sp", "/some/checkout", "0008");
+  const other = agentNames("sp", "/another/checkout", "0008");
+  assert.match(one.for("owner"), /^sp-[a-z0-9]{4}-0008-owner$/);
+  assert.notEqual(one.hash, other.hash);
+  for (const role of NAME_ROLES) assert.notEqual(one.for(role), other.for(role));
+
+  // The same checkout always answers the same, call after call.
+  assert.equal(one.for("reviewer"), agentNames("sp", "/some/checkout", "0008").for("reviewer"));
+  assert.equal(repoHash("/some/checkout"), repoHash("/some/checkout"));
+
+  // One character of difference is a different identity, and nothing but identity is carried:
+  // four characters of lowercase base 36, from which no part of the path can be read back.
+  assert.notEqual(repoHash("/some/checkout"), repoHash("/some/checkouts"));
+  for (const repo of ["/some/checkout", "/", "C:\\work\\repo", "/x".repeat(200)]) {
+    assert.match(repoHash(repo), /^[a-z0-9]{4}$/);
+    assert.equal(repoHash(repo).length, REPO_HASH_LENGTH);
+  }
+
+  // The name the relay used before the hash existed, which adoption still falls back to.
+  assert.equal(one.legacy("owner"), "sp-0008-owner");
+  assert.equal(one.legacy("producer"), "sp-0008-producer");
+});
+
+test("taskNumber reads the task number from a number or a task file path", () => {
+  assert.equal(taskNumber("0008"), "0008");
+  assert.equal(taskNumber("0008-slug.md"), "0008");
+  assert.equal(taskNumber(path.join("spartan", "tasks", "0008-slug.md")), "0008");
+  assert.equal(taskNumber("008-slug.md"), null);
+  assert.equal(taskNumber("slug-0008.md"), null);
+  assert.equal(taskNumber("spartan/tasks"), null);
+});
+
+test("parseAgentNameArgs takes one task and one known role", () => {
+  assert.deepEqual(parseAgentNameArgs(["0008", "owner"]), { task: "0008", taskNo: "0008", role: "owner" });
+  assert.throws(() => parseAgentNameArgs(["0008", "planner"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["nope", "owner"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["0008"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["0008", "owner", "extra"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["--who", "owner"]), Stop);
+  for (const role of NAME_ROLES) assert.equal(requireRole(role), role);
+});
+
+// `agent-name` exists so that no human and no cockpit ever builds the hash by hand. Its
+// answer has to be the name adoption looks for, from any folder of the checkout and from a
+// process that shares nothing with the run.
+test("agent-name prints, in its own process, the name adoption looks for", async () => {
+  const { chooseProducer } = await import("../src/adapters/herdr/adapter.mjs");
+  const cli = fileURLToPath(new URL("../bin/spartan-relay.mjs", import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-test-"));
+  try {
+    execFileSync("git", ["-C", tmp, "init"], { stdio: "ignore" });
+    const repo = execFileSync("git", ["-C", tmp, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+    const printed = (cwd, args) => execFileSync(process.execPath, [cli, "agent-name", ...args], { cwd, encoding: "utf8" });
+    const names = agentNames("sp", repo, "0008");
+
+    assert.equal(printed(repo, ["0008", "owner"]), `${names.for("owner")}\n`);
+    for (const role of NAME_ROLES) assert.equal(printed(repo, ["0008", role]).trim(), names.for(role));
+
+    // A deeper folder of the same checkout is the same repository, so it is the same name.
+    const tasks = path.join(repo, "spartan", "tasks");
+    fs.mkdirSync(tasks, { recursive: true });
+    assert.equal(printed(tasks, ["0008", "owner"]).trim(), names.for("owner"));
+
+    // Given the task file, it resolves the repository from that file, as a run does.
+    const file = path.join(tasks, "0008-slug.md");
+    fs.writeFileSync(file, "");
+    assert.equal(printed(os.tmpdir(), [file, "owner"]).trim(), names.for("owner"));
+
+    // And that name is the one a run adopts.
+    const session = { name: names.for("owner").trim(), pane_id: "w1:p2", cwd: repo };
+    assert.equal(chooseProducer([session], { names, repo }).name, session.name);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("adoption takes the new name first and falls back to the name used before the hash", async () => {
+  const { chooseProducer } = await import("../src/adapters/herdr/adapter.mjs");
+  const repo = "/some/checkout";
+  const names = agentNames("sp", repo, "0008");
+  const session = (name, cwd = repo) => ({ name, pane_id: `pane-${name}`, cwd });
+  const pick = (list) => chooseProducer(list, { names, repo });
+
+  // The relay's own producer from an earlier run comes before a session it adopted.
+  assert.deepEqual(pick([session(names.for("owner")), session(names.for("producer"))]), {
+    agent: session(names.for("producer")),
+    name: names.for("producer"),
+    owned: true,
+  });
+
+  // An adopted session: found by name, and never the relay's to close.
+  assert.deepEqual(pick([session(names.for("owner"))]), {
+    agent: session(names.for("owner")),
+    name: names.for("owner"),
+    owned: false,
+  });
+
+  // A planner session started before the upgrade is still adopted, so the run continues in it
+  // instead of silently starting a second producer beside it.
+  assert.deepEqual(pick([session("sp-0008-owner")]), {
+    agent: session("sp-0008-owner"),
+    name: "sp-0008-owner",
+    owned: false,
+  });
+  // A producer left by a pre-upgrade run is still the relay's own, so it may still be closed.
+  assert.equal(pick([session("sp-0008-producer")]).owned, true);
+
+  // The current name wins whenever a session carries it.
+  assert.equal(pick([session("sp-0008-owner"), session(names.for("owner"))]).name, names.for("owner"));
+  assert.equal(pick([session("sp-0008-producer"), session(names.for("owner"))]).name, names.for("owner"));
+
+  // Another checkout's session at the same task number is not this run's producer: that
+  // confusion is the defect the hash exists to prevent.
+  const elsewhere = agentNames("sp", "/another/checkout", "0008");
+  assert.equal(pick([session(elsewhere.for("owner")), session(elsewhere.for("producer"))]), null);
+  assert.equal(pick([]), null);
+  assert.equal(pick([{ pane_id: "w1:p9", cwd: repo }]), null);
+});
+
+// `herdr agent list` is machine-wide and a legacy name carries no repository, so the
+// compatibility fallback is scoped by the session's own cwd. Without that, another checkout's
+// pre-upgrade session would be adopted and this run's persistence prompts would write this
+// task's review results into that repository's task file.
+test("a legacy name is adopted only from a session working in this repository", async () => {
+  const { chooseProducer, inRepo } = await import("../src/adapters/herdr/adapter.mjs");
+  const repo = "/some/checkout";
+  const names = agentNames("sp", repo, "0008");
+  const session = (name, cwd) => ({ name, pane_id: `pane-${name}`, cwd });
+  const pick = (list) => chooseProducer(list, { names, repo });
+
+  for (const legacy of ["sp-0008-owner", "sp-0008-producer"]) {
+    // Inside the repository: adopted, from its root and from a subdirectory of it.
+    assert.equal(pick([session(legacy, repo)]).name, legacy);
+    assert.equal(pick([session(legacy, `${repo}/spartan/tasks`)]).name, legacy);
+
+    // Another checkout: not adopted, however the same its task number and name.
+    assert.equal(pick([session(legacy, "/another/checkout")]), null);
+    // Not even a sibling folder whose path merely begins with this repository's.
+    assert.equal(pick([session(legacy, `${repo}-worktree`)]), null);
+    // No cwd reported: not adopted, because nothing places the session in this repository.
+    assert.equal(pick([session(legacy, undefined)]), null);
+    assert.equal(pick([session(legacy, "")]), null);
+  }
+
+  // A session refused by the scope leaves the relay with no producer at all, rather than with
+  // one in the wrong repository: the fallback narrows, it never redirects.
+  assert.equal(pick([session("sp-0008-producer", "/another/checkout"), session("sp-0008-owner", "/another/checkout")]), null);
+
+  // The current name carries the repository in its hash, so it is matched on the name alone.
+  assert.equal(pick([{ name: names.for("owner"), pane_id: "w1:p2" }]).name, names.for("owner"));
+
+  assert.equal(inRepo(repo, repo), true);
+  assert.equal(inRepo(repo, `${repo}/sub`), true);
+  assert.equal(inRepo(repo, `${repo}-worktree`), false);
+  assert.equal(inRepo(repo, "/elsewhere"), false);
+  assert.equal(inRepo(repo, undefined), false);
+  assert.equal(inRepo(undefined, repo), false);
 });

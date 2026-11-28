@@ -7,6 +7,7 @@ import { loadHosts, resolveHost, withToken, CONFIG_NAME } from "./hosts.mjs";
 import { readBindings, bindingFor, modelArgs } from "./bindings.mjs";
 import { readTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse } from "./task.mjs";
 import { readHistory, reviewCycle, captureName, lostCaptureName, blockedCaptureName } from "./history.mjs";
+import { agentNames, taskNumber } from "./names.mjs";
 
 // Tripwire: a read-only reviewer must leave the working tree untouched.
 function treeFingerprint(repo) {
@@ -88,16 +89,23 @@ export function releasePolicy({ completed, producer }) {
   return { close: true, reason: `the task is complete, so producer ${producer.name}'s pane ${producer.pane} is closed` };
 }
 
+// The repository a path belongs to. `agent-name` resolves it with this same function, so
+// the name it prints is the name a run started from the same checkout looks for.
+export function repoRoot(dir) {
+  return execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
 export function run(opts, adapter) {
   const taskPath = path.resolve(opts.task);
   if (!fs.existsSync(taskPath)) throw new Stop(`${opts.task} does not exist`);
-  const repo = execFileSync("git", ["-C", path.dirname(taskPath), "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  const repo = repoRoot(path.dirname(taskPath));
   const hosts = loadHosts(repo);
   const rel = path.relative(repo, taskPath);
-  const taskNo = path.basename(taskPath).match(/^(\d{4})-/)?.[1];
+  const taskNo = taskNumber(taskPath);
   if (!taskNo) throw new Stop("task file name must start with its four-digit number");
-  const prefix = adapter.namePrefix;
-  const state = { hosts, repo, rel, taskNo, task: readTask(taskPath), producer: null, bindings: readBindings(repo) };
+  // Agent names carry a digest of this repository as well as the task number; see names.mjs.
+  const names = agentNames(adapter.namePrefix, repo, taskNo);
+  const state = { hosts, repo, rel, taskNo, names, task: readTask(taskPath), producer: null, bindings: readBindings(repo) };
   // Where this task's captures live. They carry the review budget and the arbitration record,
   // so both are read from disk per round rather than held in this process.
   const taskCaptures = path.join(CAPTURES, taskNo);
@@ -140,7 +148,7 @@ export function run(opts, adapter) {
     }
     if (action.readOnly) logPhase(action, phaseState(action));
     log(`next: ${action.id} ${action.role} (${action.readOnly ? "read-only" : "writable"}) on ${host}${binding ? ` via AGENTS.md ${binding.binding}` : " via the handoff"}`);
-    log(`launch: ${adapter.describeLaunch(`${prefix}-${taskNo}-${action.role === "arbiter" ? "arbiter" : mode}`, h.kind, [...h[mode], ...modelArgs(h.kind, binding)])}`);
+    log(`launch: ${adapter.describeLaunch(names.for(action.role === "arbiter" ? "arbiter" : mode), h.kind, [...h[mode], ...modelArgs(h.kind, binding)])}`);
     if (Object.keys(h.env || {}).length) log(`pane env: ${Object.keys(h.env).join(", ")}`);
     log(`prompt:\n${withToken(hosts, host, action.prompt)}`);
     return;
@@ -167,7 +175,7 @@ export function run(opts, adapter) {
           state.producer = null;
         }
         if (!state.producer) {
-          state.producer = adapter.startAgent(state, host, "producer", `${prefix}-${taskNo}-producer`, binding);
+          state.producer = adapter.startAgent(state, host, "producer", names.for("producer"), binding);
           state.producer.role = action.role;
         }
         log(`→  ${action.id} ${action.role} on ${host}`);
@@ -188,7 +196,7 @@ export function run(opts, adapter) {
       logPhase(action, phase);
       if (!state.producer) state.producer = adapter.findProducer(state, opts.producer, { required: true });
       if (state.producer.host === host) log(`!  ${host} ${arbiter ? "arbitrates" : "reviews"} work produced on ${host}: separate session, same vendor`);
-      const reviewer = adapter.startAgent(state, host, "reviewer", `${prefix}-${taskNo}-${arbiter ? "arbiter" : "reviewer"}`, binding);
+      const reviewer = adapter.startAgent(state, host, "reviewer", names.for(arbiter ? "arbiter" : "reviewer"), binding);
       const before = treeFingerprint(repo);
       log(`→  ${action.id} ${action.role} (${arbiter ? `${action.reviewKind} arbitration` : `${action.reviewKind} review ${phase.cycle}/${opts.maxCycles}`}) on ${host}`);
       adapter.runPrompt(

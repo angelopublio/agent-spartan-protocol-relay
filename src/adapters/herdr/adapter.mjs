@@ -363,19 +363,62 @@ function readOutput(agent) {
   return captureBodyLines(second) > captureBodyLines(first) ? second : first;
 }
 
-// Finds the live producer session to continue with, in this order: --producer, the relay's
-// own producer from an earlier run, a session adopted earlier, and, only when a review
-// result needs a home, the single other agent in this workspace.
+// A path that is the repository root itself or lies inside it. The trailing slash keeps a
+// sibling folder whose name merely begins with the root's from counting as inside it.
+export function inRepo(root, dir) {
+  return Boolean(root) && Boolean(dir) && (dir === root || dir.startsWith(`${root}/`));
+}
+
+// The names a run looks for when no --producer is given, in order: the relay's own producer
+// from an earlier run, then a session adopted earlier, then each of those under the name the
+// relay built before it carried a repository hash. The current names come first, so a session
+// this version opened always wins; the legacy names are tried at all so a planner session
+// started before the upgrade is still adopted instead of being silently replaced by a second
+// producer. `owned` marks a session the relay started itself and may therefore close.
+//
+// A legacy name is accepted only from a session working in this repository. `herdr agent list`
+// is machine-wide, and a name without the hash carries no repository — that absence is the
+// defect the hash exists to fix — so an unscoped fallback would match another checkout's
+// pre-upgrade session and send this run's persistence prompts into it, writing this task's
+// review results into that repository's task file. A silent write into the wrong repository is
+// worse than the refusal it replaces, so the session's own cwd has to be inside the repository
+// the run resolved, and a session that reports no cwd is not adopted under a legacy name. The
+// current names need no such check: the hash in them already carries that identity.
+export function chooseProducer(list, { names, repo }) {
+  for (const name of [names.for("producer"), names.for("owner")]) {
+    const agent = list.find((x) => x.name === name);
+    if (agent) return { agent, name, owned: isOwnProducer(name, names) };
+  }
+  for (const name of [names.legacy("producer"), names.legacy("owner")]) {
+    const agent = list.find((x) => x.name === name && inRepo(repo, x.cwd));
+    if (agent) return { agent, name, owned: isOwnProducer(name, names) };
+  }
+  return null;
+}
+
+// A producer name the relay builds for itself, under either spelling.
+function isOwnProducer(name, names) {
+  return name === names.for("producer") || name === names.legacy("producer");
+}
+
+// Finds the live producer session to continue with, in this order: --producer, the names
+// `chooseProducer` knows, and, only when a review result needs a home, the single other
+// agent in this workspace.
 function findProducer(state, target, { required }) {
   const list = liveAgents();
-  const own = `${NAME_PREFIX}-${state.taskNo}-producer`;
-  const adopted = `${NAME_PREFIX}-${state.taskNo}-owner`;
+  const names = state.names;
   let a;
+  let name = null;
   if (target) {
     a = list.find((x) => x.name === target || x.pane_id === target);
     if (!a) throw new Stop(`--producer ${target} is not a live agent`);
+    name = a.name;
   } else {
-    a = list.find((x) => x.name === own) || list.find((x) => x.name === adopted);
+    const chosen = chooseProducer(list, { names, repo: state.repo });
+    if (chosen) {
+      a = chosen.agent;
+      name = chosen.name;
+    }
   }
   if (!a && required) {
     const ws = process.env.HERDR_WORKSPACE_ID;
@@ -389,12 +432,11 @@ function findProducer(state, target, { required }) {
   if (!a) return null;
   const host = hostForKind(state.hosts, a.agent);
   if (!host) throw new Stop(`producer ${a.pane_id} runs "${a.agent}", which is not in the host table`);
-  let name = a.name;
   if (!name) {
-    name = adopted;
+    name = names.for("owner");
     herdr(["agent", "rename", a.pane_id, name]);
   }
-  const owned = name === own;
+  const owned = isOwnProducer(name, names);
   log(`●  continuing with ${owned ? "the relay's" : "your"} ${host} session ${name} (pane ${a.pane_id}) as the producer${owned ? "" : "; it keeps the model you started it with and will not be closed"}`);
   return { name, pane: a.pane_id, host, owned, role: state.task.meta.current_role };
 }
@@ -410,7 +452,7 @@ function describeLaunch(name, kind, args) {
 // A workspace belongs to a repository when one of its `cockpit` or `relay` panes was opened
 // there, or, failing that, when its label is the one asked for.
 export function findWorkspace({ panes, workspaces, root, label }) {
-  const inRoot = (p) => [p.cwd, p.foreground_cwd].some((c) => c === root || (c || "").startsWith(`${root}/`));
+  const inRoot = (p) => [p.cwd, p.foreground_cwd].some((c) => inRepo(root, c));
   const owned = panes.find((p) => RESERVED_LABELS.has((p.label || "").toLowerCase()) && inRoot(p));
   if (owned) return workspaces.find((w) => w.workspace_id === owned.workspace_id) || null;
   return workspaces.find((w) => w.label === label) || null;
