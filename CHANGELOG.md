@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.4...v0.1.5) (2026-12-01)
+
+
+### Bug Fixes
+
+* **relay:** refuse to type a round into a host's open dialog ([4708680](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/47086802ced35e894a863fb63cbc5e09847c9781))
+
 ## [0.1.4](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.3...v0.1.4) (2026-11-28)
 
 
