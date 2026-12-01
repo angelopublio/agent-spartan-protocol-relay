@@ -156,11 +156,28 @@ A reviewer's pane is closed as soon as its round is captured, and the producer's
 The relay waits on herdr's reading of each agent's state. herdr reads some hosts, Cursor among them, from the bottom lines of their pane, so the relay guards against misreadings:
 
 - Agent panes stay at least 60 columns wide, so a host's footer does not wrap over the lines herdr reads.
+- Before every prompt the relay reads the pane itself and refuses to type into a host that has a choice open, is on another model, or already holds unsent text. See [Reading the pane before typing into it](#reading-the-pane-before-typing-into-it).
 - After herdr reports a stalled prompt, the relay waits up to 120 seconds for the agent to start, and every 5 seconds of that wait it re-reads the agent's input box: a prompt still sitting there unsent, collapsed into Cursor's `[Pasted text …]` placeholder or shown in full, gets the Enter the host dropped, up to three times. It never sends a prompt twice: only the missing Enter.
 - A round counts as finished only when the agent stays idle for 10 seconds, so a brief idle reading while the host redraws does not end it.
 - The task file, not the multiplexer's status, decides whether a round advanced.
 
 While Cursor waits on a background shell, it shows a `1 task` line under its input box that pushes its working hint out of the six lines herdr's Cursor manifest reads. `adapters/herdr/agent-detection/cursor.toml` is that manifest with wider regions; the plugin action installs it as a local override. A local override shadows herdr's remote manifest updates, so remove it (`~/.config/herdr/agent-detection/cursor.toml`) once herdr ships a Cursor manifest that handles the line.
+
+## Reading the pane before typing into it
+
+A host can put a choice over its input box. Codex does it when a session nears its usage limit: it offers to switch to another model, with switching as its first option. A prompt typed into that choice is swallowed — the text goes nowhere and the Enter that should submit it answers the choice — so the round is either lost or run on a model the bindings did not choose.
+
+So the relay reads the pane before it types, and refuses it when the screen shows any of three things:
+
+- a choice drawn over the input box: numbered options with a caret, a host hint for answering, or a question above them, plus Codex's usage-limit wording even when it is redrawn in another shape;
+- a status line naming a model other than the one `AGENTS.md` binds for that round, compared so that a shortened display name still matches and a different variant — a `-mini`, a `-max` — does not. A session you started yourself is checked for dialogs but not for its model: it runs the model you chose, which no binding was asked about;
+- an input box that already holds unsent text, which a prompt typed now would be appended to.
+
+The same reading runs at two more points: before the Enter the relay presses for a prompt a host left unsent, which is the one keystroke that could answer a dialog by itself, and once the round is back, because a round typed into a choice can come back looking finished. Each refusal prints one `⏸` line, sends one notification, and stops with `✋`: nothing is typed, the task file is untouched, and the same command resumes once you have answered the pane.
+
+Detection is per host, in `src/core/host-screen.mjs`, keyed by the same `kind` as the host table. Codex's dialog and model line are read; Claude Code and Cursor have entries of their own holding the shared numbered-choice and input-box shapes, which is where their own shapes go. An unrecognised screen reports nothing rather than guessing, so a host the relay cannot read costs a missed dialog, never a stopped run on a pane that was fine. Nothing read off a screen is kept or printed raw: addresses, handles and identifier-shaped strings are redacted before a line is quoted, and quotes are capped, so no account identifier reaches a log or a notification.
+
+`--no-pane-guard` turns the whole reading off for a run. It is the escape hatch for a pane the relay misreads — a transcript that ends in a numbered list can look like a choice — and every refusal that could be a misreading names it.
 
 ## When the relay stops
 
@@ -181,6 +198,11 @@ Each end has its own first character and exit code, so a watcher can tell them a
 | `the read-only reviewer changed the working tree` | Check `git status`, undo anything the reviewer wrote, then rerun. |
 | `still the outstanding handoff` / `did not adopt` | The producer finished without advancing the task, or is still working. Read its pane; rerun once it settles. |
 | `review limit (3) reached` | The reviews keep asking for changes and no arbiter is bound. Read the findings and decide. |
+| `was not sent: … has a choice open` | The host drew a choice over its input box, so nothing was typed. Answer it in the pane the message names and rerun. If that pane holds no choice, the screen was misread: rerun with `--no-pane-guard`. |
+| `was not sent: … names model` | The session is on a model other than the round's binding. Put it back on the bound model, or change the binding, and rerun. |
+| `was not sent: … already holds unsent text` | Someone or something left text in that input box. Submit or clear it in the pane and rerun. |
+| `prompt went to … and that pane now has a choice open` / `whose status line now names model` | The round was sent and the pane has since shown a choice or changed model, so whether it ran, and on what, is unknown. Read the pane, answer the choice, and check the task file before rerunning. |
+| `still sitting unsent in the input box` | The round never started. Submit or clear the box and rerun. |
 | `never started working on the prompt` | Check the agent's pane. If it is idle, the invocation token is wrong for that host: set `token` in `hosts.json`. |
 | `did not finish within N min` | Look at the pane. Raise `--producer-timeout-min` or `--review-timeout-min` if the round was just long. |
 | `the outstanding handoff is a review … pass --producer` | More than one agent could be the producer. Name it with `--producer <agent-name-or-pane-id>`. |
@@ -202,6 +224,7 @@ Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/
 ## Guarantees and limits
 
 - The relay never edits a task file, never decides a verdict, and stops at every ambiguity.
+- It never answers a host's dialog. A choice drawn over an input box is the human's to answer, not least because the one Codex draws near its usage limit decides which model the next round runs on.
 - Reviewers are read-only through each CLI's own flags plus a before-and-after fingerprint of the working tree; a change stops the run.
 - The verdict is read from the reviewer's terminal output (`SPARTAN-VERDICT: …` on the last line), not forced through a schema.
 - Producer writes are not confined to a declared scope. Review the diff before you commit.

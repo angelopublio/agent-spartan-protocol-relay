@@ -15,7 +15,7 @@ running in terminal-multiplexer panes, so the human stops carrying prompts betwe
 Usage (inside a herdr pane, from the target repository):
   spartan-relay <spartan/tasks/NNNN-slug.md> [--producer <agent-or-pane>]
                 [--max-cycles 3] [--producer-timeout-min 60]
-                [--review-timeout-min 30] [--dry-run]
+                [--review-timeout-min 30] [--no-pane-guard] [--dry-run]
   spartan-relay agent-name <task> <role>
                                 print the agent-session name for a task number and a
                                 role (owner, producer, reviewer or arbiter), as the
@@ -25,6 +25,11 @@ Usage (inside a herdr pane, from the target repository):
   spartan-relay workspace [<dir>] [--label <name>]
                                 focus the repository's herdr workspace, or create it
                                 with a cockpit pane above a relay pane
+
+Before typing into any agent pane it reads that pane, and refuses to type when the host has a
+choice open over its input box, when the input box already holds unsent text, or when the
+host's status line names a model other than the one AGENTS.md binds for the round.
+--no-pane-guard turns that reading off, for a pane it misreads.
 
 It reads the Next Handoff a Spartan round wrote into the task file, opens the bound host,
 sends the prompt, waits, and carries a read-only reviewer's result back to the producer
@@ -47,6 +52,7 @@ export function parseArgs(argv) {
     producerTimeoutMs: 60 * 60_000,
     reviewTimeoutMs: 30 * 60_000,
     dryRun: false,
+    paneGuard: true,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -60,6 +66,7 @@ export function parseArgs(argv) {
     else if (a === "--producer-timeout-min") opts.producerTimeoutMs = positiveInt(a, next()) * 60_000;
     else if (a === "--review-timeout-min") opts.reviewTimeoutMs = positiveInt(a, next()) * 60_000;
     else if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--no-pane-guard") opts.paneGuard = false;
     else if (a === "-h" || a === "--help") opts.help = true;
     else if (a.startsWith("-")) throw new Stop(`unknown option ${a}`);
     else if (opts.task) throw new Stop("give exactly one task file");

@@ -6,6 +6,7 @@ import { stopIfSignalled } from "../../core/interrupt.mjs";
 import { hostForKind } from "../../core/hosts.mjs";
 import { modelArgs } from "../../core/bindings.mjs";
 import { captureBodyLines, capturedTheResponse } from "../../core/task.mjs";
+import { SCREEN_LINES, guardNotice, guardStop, hasPendingPaste, screenGuard } from "../../core/host-screen.mjs";
 
 export const NAME_PREFIX = "sp";
 
@@ -223,7 +224,7 @@ function startAgent(state, host, mode, name, binding) {
     release({ pane: stale.pane_id, owned: true });
   }
   const pane = agentPane(state, host, Object.entries(h.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]));
-  const agent = { name, pane, host, owned: true };
+  const agent = { name, pane, host, kind: h.kind, owned: true };
   const args = ["agent", "start", name, "--kind", h.kind, "--pane", pane, "--timeout", "60000", "--", ...h[mode], ...modelArgs(h.kind, binding)];
   for (let attempt = 1; ; attempt++) {
     try {
@@ -246,48 +247,51 @@ function startAgent(state, host, mode, name, binding) {
   const model = binding ? `, ${binding.model}${binding.effort === "none" ? "" : ` ${binding.effort}`}` : "";
   log(`●  started ${host}${model} as ${name} (${mode}) in pane ${pane}`);
   agent.model = binding ? `${binding.model}/${binding.effort}` : null;
+  agent.modelId = binding?.model || null;
   return agent;
 }
 
-// A host can drop the Enter that should submit a pasted prompt, leaving the prompt in its
-// input box: collapsed into a placeholder such as Cursor's "[Pasted text #3 +6 lines]", or
-// shown in full. Cursor draws the input box between a line of ▄ and a line of ▀; an idle box
-// holds only its hint, such as "→ Add a follow-up".
-const IDLE_INPUT_HINTS = /^(?:→\s*)?(?:Add a follow-up|Plan, search, build anything|Ask, edit, or run anything)?$/i;
+// What the pane itself shows, or null when the read failed. A failed read is not evidence
+// about the pane, so every caller treats null as "nothing seen" rather than as a clear pane.
+function readScreen(agent, lines = SCREEN_LINES) {
+  try {
+    return herdr(["agent", "read", agent.name, "--source", "recent", "--lines", String(lines)], { raw: true });
+  } catch (e) {
+    stopIfSignalled(e);
+    return null;
+  }
+}
 
-export function hasPendingPaste(screen) {
-  const text = screen || "";
-  if (/\[Pasted text #\d+[^\]]*\]/.test(text)) return true;
-  const lines = text.split("\n");
-  let bottom = -1;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^\s*▀{10,}\s*$/.test(lines[i])) {
-      bottom = i;
-      break;
-    }
-  }
-  if (bottom < 0) return false;
-  let top = -1;
-  for (let i = bottom - 1; i >= 0; i--) {
-    if (/^\s*▄{10,}\s*$/.test(lines[i])) {
-      top = i;
-      break;
-    }
-  }
-  if (top < 0) return false;
-  const content = lines.slice(top + 1, bottom).map((l) => l.replace(/ctrl\+c to stop/i, "").trim()).filter(Boolean).join(" ");
-  return !IDLE_INPUT_HINTS.test(content);
+// Refuses the pane when its own screen speaks against typing into it: a host's modal choice
+// drawn over the input box, a status line naming a model other than the round's binding, or an
+// input box that already holds unsent text. `typed` tells the same reading apart on the two
+// sides of a prompt; see host-screen.mjs for what each reading means and why it is safe.
+function guardPane(agent, { id, model, typed }) {
+  const guard = screenGuard({ kind: agent.kind, screen: readScreen(agent), model });
+  if (!guard) return;
+  // The refusal is announced as well as printed: what it waits for is a human in front of the
+  // pane, and the relay pane is often not the one being watched.
+  notify("spartan-relay", guardNotice({ guard, agent }));
+  throw new Stop(guardStop({ guard, agent, id, typed }));
 }
 
 // Presses Enter when the agent's input box still holds the unsent prompt. The prompt itself
 // is never sent again; only the Enter the host dropped is.
-function submitPendingPaste(agent, attempt) {
-  let screen = "";
-  try {
-    screen = herdr(["agent", "read", agent.name, "--source", "recent", "--lines", "80"], { raw: true });
-  } catch (e) {
-    stopIfSignalled(e);
-    return false;
+//
+// This is also the one place where pressing Enter can do harm: a host that put a choice over
+// its input box swallowed the prompt, and the Enter meant to submit it would answer the choice
+// instead — picking its first option, which for Codex's usage-limit dialog switches the model
+// the round runs on. So the same reading that finds the pending prompt is checked for a dialog
+// first, and the run stops rather than pressing anything.
+function submitPendingPaste(agent, attempt, { id, model, paneGuard }) {
+  const screen = readScreen(agent);
+  if (screen === null) return false;
+  if (paneGuard) {
+    const guard = screenGuard({ kind: agent.kind, screen, model });
+    if (guard && guard.reason !== "input") {
+      notify("spartan-relay", guardNotice({ guard, agent }));
+      throw new Stop(guardStop({ guard, agent, id, typed: true }));
+    }
   }
   if (!hasPendingPaste(screen)) return false;
   herdr(["agent", "send-keys", agent.name, "enter"]);
@@ -311,7 +315,7 @@ export function awaitStart({ waitStep, submit, graceMs = STALL_GRACE_MS, stepMs 
 }
 
 // True once the agent starts working (or asks for approval) within the grace period.
-function waitStarted(agent) {
+function waitStarted(agent, round) {
   log(`…  ${agent.name} has not started yet; waiting up to ${STALL_GRACE_MS / 1000} s and watching its input box`);
   return awaitStart({
     waitStep: (ms) => {
@@ -323,7 +327,7 @@ function waitStarted(agent) {
         throw e;
       }
     },
-    submit: (attempt) => submitPendingPaste(agent, attempt),
+    submit: (attempt) => submitPendingPaste(agent, attempt, round),
   });
 }
 
@@ -342,8 +346,16 @@ function settle(agent, timeoutMs, status) {
 }
 
 // Sends one prompt and returns once the agent is done. Stops on anything else.
-function runPrompt(agent, text, timeoutMs) {
+//
+// `round` carries what the pane is checked against: the handoff the prompt belongs to, the
+// model the round is bound to (null when it has no binding), and whether the screen guard is
+// on. The pane is read before the prompt is typed, before any Enter the host dropped is
+// pressed, and once the round is back — the last one because a round that was typed into a
+// dialog can come back looking finished, having run on another model or not at all.
+function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, paneGuard = true } = {}) {
+  const round = { id, model, paneGuard };
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (paneGuard) guardPane(agent, { id, model, typed: false });
     let res;
     try {
       res = herdr(["agent", "prompt", agent.name, text, "--wait", "--timeout", String(timeoutMs)]);
@@ -357,7 +369,7 @@ function runPrompt(agent, text, timeoutMs) {
       if (e.code === "agent_prompt_stalled") {
         // The prompt was delivered, so never send it again. Wait for the agent to start, and
         // press Enter whenever the prompt is still sitting unsent in the input box.
-        if (!waitStarted(agent)) throw new Stop(`${agent.name} never started working on the prompt within ${STALL_GRACE_MS / 1000} s (pane ${agent.pane}); check that "${text.split(/\s/)[0]}" is how this host invokes Spartan`);
+        if (!waitStarted(agent, round)) throw new Stop(`${agent.name} never started working on the prompt within ${STALL_GRACE_MS / 1000} s (pane ${agent.pane}); check that "${text.split(/\s/)[0]}" is how this host invokes Spartan`);
         res = herdr(["agent", "wait", agent.name, "--timeout", String(timeoutMs)]);
       } else {
         throw new Stop(`prompting ${agent.name} failed: ${e.message}`);
@@ -366,6 +378,7 @@ function runPrompt(agent, text, timeoutMs) {
     const status = settle(agent, timeoutMs, res?.result?.agent?.agent_status ?? agentStatus(agent.name));
     if (status === "blocked") waitForHuman(agent);
     else if (status !== "done" && status !== "idle") throw new Stop(`${agent.name} ended in state "${status}"; pane ${agent.pane} is left open`);
+    if (paneGuard) guardPane(agent, { id, model, typed: true });
     return;
   }
 }
@@ -462,7 +475,10 @@ function findProducer(state, target, { required }) {
   }
   const owned = isOwnProducer(name, names);
   log(`●  continuing with ${owned ? "the relay's" : "your"} ${host} session ${name} (pane ${a.pane_id}) as the producer${owned ? "" : "; it keeps the model you started it with and will not be closed"}`);
-  return { name, pane: a.pane_id, host, owned, role: state.task.meta.current_role };
+  // `modelId` is null for a session the relay did not start: the model it runs on is the one
+  // whoever started it chose, so its status line has nothing to disagree with. Its dialogs are
+  // still read.
+  return { name, pane: a.pane_id, host, kind: a.agent, modelId: null, owned, role: state.task.meta.current_role };
 }
 
 function requireEnvironment() {

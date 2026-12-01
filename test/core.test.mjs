@@ -353,17 +353,6 @@ test("parseWorkspaceArgs resolves the directory and the label", async () => {
   assert.throws(() => parseWorkspaceArgs(["--nope"], "/x"), Stop);
 });
 
-test("hasPendingPaste recognises a collapsed, unsent pasted prompt", async () => {
-  const { hasPendingPaste } = await import("../src/adapters/herdr/adapter.mjs");
-  const box = (inner) => ` ${"▄".repeat(40)}\n${inner}\n ${"▀".repeat(40)}\n  Grok 4.6 High Fast   Run Everything`;
-  assert.equal(hasPendingPaste(box("  → [Pasted text #3 +6 lines]")), true);
-  assert.equal(hasPendingPaste(box("  Open `spartan/tasks/0001-x.md` (handoff HX-009).\n\n  Return only the next handoff.")), true);
-  assert.equal(hasPendingPaste(box("  → Add a follow-up                ctrl+c to stop")), false);
-  assert.equal(hasPendingPaste(box("  → Plan, search, build anything")), false);
-  assert.equal(hasPendingPaste(box("")), false);
-  assert.equal(hasPendingPaste("no input box here"), false);
-});
-
 test("atShellPrompt tells a free pane from one still running an agent", async () => {
   const { atShellPrompt } = await import("../src/adapters/herdr/adapter.mjs");
   assert.equal(atShellPrompt({ shell_pid: 1, foreground_processes: [{ pid: 1, argv0: "zsh" }] }), true);
@@ -392,7 +381,8 @@ test("chooseAgentPane reuses a free pane of the same host before splitting anoth
 });
 
 test("awaitStart watches the input box on every step, not once per grace period", async () => {
-  const { awaitStart, hasPendingPaste, STALL_GRACE_MS, STALL_POLL_MS, MAX_PASTE_SUBMITS } = await import("../src/adapters/herdr/adapter.mjs");
+  const { awaitStart, STALL_GRACE_MS, STALL_POLL_MS, MAX_PASTE_SUBMITS } = await import("../src/adapters/herdr/adapter.mjs");
+  const { hasPendingPaste } = await import("../src/core/host-screen.mjs");
   const box = (inner) => ` ${"▄".repeat(40)}\n${inner}\n ${"▀".repeat(40)}\n  Grok 4.6 High Fast   Run Everything`;
 
   // The host dropped the Enter: the prompt sits in the box until Enter lands, and the agent
