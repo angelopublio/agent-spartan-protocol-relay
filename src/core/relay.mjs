@@ -151,9 +151,13 @@ export function run(opts, adapter, onDispatch = () => {}) {
   // round fails first and synchronously; withdrawing it there would leave the stop with
   // nothing to name in exactly the case it exists for. The relay's own Stop for such a failure
   // names the same pane, so nothing reads the record that stays behind.
-  const dispatch = (agent, record, prompt, timeoutMs) => {
+  // `model` is the model this round is bound to, or null when it has no binding and the host's
+  // default applies. The adapter reads the agent's pane against it: a session whose status line
+  // names another model is one the relay must not type into, because the round would run on a
+  // model this repository did not choose.
+  const dispatch = (agent, record, prompt, timeoutMs, model = null) => {
     onDispatch({ ...record, name: agent.name, pane: agent.pane, rel });
-    adapter.runPrompt(agent, prompt, timeoutMs);
+    adapter.runPrompt(agent, prompt, timeoutMs, { id: record.id, model, paneGuard: opts.paneGuard !== false });
     onDispatch(null);
   };
 
@@ -170,6 +174,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
     log(`next: ${action.id} ${action.role} (${action.readOnly ? "read-only" : "writable"}) on ${host}${binding ? ` via AGENTS.md ${binding.binding}` : " via the handoff"}`);
     log(`launch: ${adapter.describeLaunch(names.for(action.role === "arbiter" ? "arbiter" : mode), h.kind, [...h[mode], ...modelArgs(h.kind, binding)])}`);
     if (Object.keys(h.env || {}).length) log(`pane env: ${Object.keys(h.env).join(", ")}`);
+    if (opts.paneGuard === false) log("pane guard: off; the relay will type into a pane whatever its screen shows");
     log(`prompt:\n${withToken(hosts, host, action.prompt)}`);
     return;
   }
@@ -199,7 +204,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
           state.producer.role = action.role;
         }
         log(`→  ${action.id} ${action.role} on ${host}`);
-        dispatch(state.producer, { id: action.id, doing: `the ${action.role} round` }, withToken(hosts, host, action.prompt), opts.producerTimeoutMs);
+        dispatch(state.producer, { id: action.id, doing: `the ${action.role} round` }, withToken(hosts, host, action.prompt), opts.producerTimeoutMs, binding?.model || null);
         const after = readTask(taskPath).meta;
         if (after.next_handoff_id === action.id && after.status === "active") {
           throw new Stop(`${action.role} finished but ${action.id} is still the outstanding handoff; read its pane ${state.producer.pane}`);
@@ -224,6 +229,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
         { id: action.id, doing: arbiter ? `the ${action.reviewKind} arbitration` : `the ${action.reviewKind} review` },
         withToken(hosts, host, `${action.prompt}\n\nEnd your response with one final line that reads SPARTAN-VERDICT: followed by that verdict.`),
         opts.reviewTimeoutMs,
+        binding?.model || null,
       );
       const output = adapter.readOutput(reviewer);
       if (treeFingerprint(repo) !== before) throw new Stop(`the read-only ${action.role} changed the working tree; inspect pane ${reviewer.pane} and git status`);
@@ -267,6 +273,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
         { id: action.id, doing: "the round that persists it" },
         withToken(hosts, state.producer.host, persistPrompt({ rel, action, verdict, capture, authorization, next, arbiter })),
         opts.producerTimeoutMs,
+        state.producer.modelId || null,
       );
       const after = readTask(taskPath).meta;
       if (after.handoff_id !== action.id) throw new Stop(`the persist round did not adopt ${action.id} (handoff_id is ${after.handoff_id}); read pane ${state.producer.pane}`);

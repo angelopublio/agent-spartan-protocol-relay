@@ -1,0 +1,291 @@
+// What the relay can tell about a host from its own pane, before it types into it.
+//
+// A pane is not always ready for a prompt. A host can put a modal choice over its input box —
+// Codex does it when a session nears its usage limit, offering to switch to another model —
+// and a prompt typed into that choice is swallowed: the text goes nowhere and the Enter that
+// should submit it answers the dialog instead, picking its first option. The round is then
+// either lost or, worse, run on a model the repository's bindings did not choose. So the relay
+// reads the pane first and refuses to type when it finds a dialog open, an input box that
+// already holds unsent text, or a status line naming a model other than the round's binding.
+//
+// Everything here is a pure function of the screen text, so it stays out of the multiplexer
+// adapter: the adapter reads the pane, this file says what the reading means. Detection is
+// per host kind, keyed exactly as the host table's `kind` is, because the shapes are the
+// hosts' own; `GENERIC` is what a kind with no entry of its own gets.
+//
+// Two rules hold for every reader here. A shape that is not recognised answers "nothing
+// found", never "all clear by default" for the dialog check and never a mismatch for the model
+// check, so an unknown host screen can only cost a missed dialog, never a stopped run on a
+// pane that was fine. And nothing read off a screen is reported raw: a host draws account
+// details in the same lines as its warnings, so every quoted string goes through `redact`.
+
+// How much of a pane the relay reads for these checks, and how much of that reading counts as
+// "drawn over the input box right now". A dialog is at the bottom of the screen; a numbered
+// list further up is transcript, which is one of the few things that can be mistaken for one.
+export const SCREEN_LINES = 80;
+export const WINDOW_LINES = 16;
+
+// Account identifiers are drawn in the same lines as a host's warnings — a plan or limit
+// notice can name the signed-in account — and the relay must neither keep nor print them.
+// Anything shaped like an address, a handle, or an opaque identifier is replaced before the
+// line is quoted, and the result is capped: a stop line is for reading, not for a screen dump.
+const REDACTIONS = [
+  [/[\w.+-]+@[\w-]+\.[\w.-]+/g, "<redacted>"], // addresses
+  [/\b(?:org|acct|account|user|sess|sk|pk|key|token|cus|sub)[-_][A-Za-z0-9_-]{4,}/gi, "<redacted>"], // prefixed identifiers
+  [/\b[0-9a-f]{16,}\b/gi, "<redacted>"], // digests and raw keys
+  [/(^|\s)@[A-Za-z0-9][\w.-]{2,}/g, "$1<redacted>"], // handles
+];
+export const MAX_QUOTE = 120;
+
+export function redact(text) {
+  let out = String(text || "").replace(/\s+/g, " ").trim();
+  for (const [re, with_] of REDACTIONS) out = out.replace(re, with_);
+  return out.length > MAX_QUOTE ? `${out.slice(0, MAX_QUOTE - 1)}…` : out;
+}
+
+// The trailing window, as non-empty lines in screen order: hosts pad with blank lines, and
+// what matters is how far up from the bottom a line is drawn, not how many blanks are below it.
+function tail(screen, window = WINDOW_LINES) {
+  return String(screen || "")
+    .split("\n")
+    .map((l) => l.replace(/\s+$/, ""))
+    .filter((l) => l.trim())
+    .slice(-window);
+}
+
+// One option of a numbered choice: "1. Yes, switch", with whatever glyph the host puts in
+// front of the selected one. The number is captured so a run can be checked for 1, 2, 3 in
+// order; a transcript's numbered list rarely starts at 1 right above the input box, and a
+// dialog always does.
+const OPTION_RE = /^[\s|│┃▌>*•·]*(?:[❯›▸▶→]\s*)?([1-9])[.)]\s+(\S.*)$/;
+// The glyph a host draws on the option it would pick if Enter were pressed now. Its presence
+// is what separates a live choice from a list of numbered text.
+const CARET_RE = /^[\s|│┃▌>*•·]*[❯›▸▶→]\s*[1-9][.)]\s/;
+// A host's own instruction for answering a choice.
+const SELECT_HINT_RE = /(press\s+enter|enter\s+to\s+(?:select|confirm|choose|continue)|esc\s+to\s+(?:cancel|dismiss|skip|go back)|↑\/?↓|arrow keys|select an option|choose an option)/i;
+
+// A numbered choice drawn over the input box, or null. Three things have to hold: options
+// numbered from 1 in order, at least two of them, and corroboration that they are a live
+// choice rather than numbered prose — a caret on one option, a host hint for answering, or a
+// question immediately above them. The corroboration is what keeps a host's own start-up
+// banner ("Tips for getting started: 1. … 2. …") from stopping every run on a fresh pane.
+export function numberedChoice(screen, window = WINDOW_LINES) {
+  const lines = tail(screen, window);
+  const options = [];
+  let caret = false;
+  let first = -1;
+  let skipped = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(OPTION_RE);
+    if (!m) {
+      // An option's text can wrap onto the next line, so a run survives a couple of lines
+      // that are not options themselves and ends only when the gap is wider than that.
+      if (options.length && ++skipped > 2) break;
+      continue;
+    }
+    skipped = 0;
+    const n = Number(m[1]);
+    if (!options.length) {
+      if (n !== 1) continue; // a run that does not start at 1 is not a dialog's option list
+      first = i;
+    } else if (n !== options.length + 1) {
+      break;
+    }
+    options.push(m[2].trim());
+    caret = caret || CARET_RE.test(lines[i]);
+  }
+  if (options.length < 2) return null;
+  const above = lines.slice(Math.max(0, first - 3), first);
+  const title = above.filter((l) => !/^\s*[─━═–—_]{3,}\s*$/.test(l)).at(-1) || "";
+  const asked = /\?\s*$/.test(title);
+  const hint = lines.some((l) => SELECT_HINT_RE.test(l));
+  if (!caret && !hint && !asked) return null;
+  return { title: title.trim(), options };
+}
+
+function lastMatch(text, re) {
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  let m;
+  let last = null;
+  while ((m = g.exec(text)) !== null) last = m;
+  return last;
+}
+
+// A host that draws its own labelled model line answers which model the next prompt would run
+// on. The label has to be the host's — `model:` at the start of a line, behind nothing but
+// frame glyphs — because the relay's own prompts and a Spartan envelope both put the word
+// "model" on the screen, and a handoff's "- Model: …" row is a recommendation, not the running
+// session. That is why the leading class excludes `-`.
+const LABELLED_MODEL_RE = /^[\s|│┃▌>*•·]*model\s*[:=]\s*([A-Za-z0-9][\w.-]{0,63})/im;
+const SWITCHED_MODEL_RE = /\b(?:switched|changed)\s+(?:the\s+)?model\s+to\s+["']?([A-Za-z0-9][\w.-]{0,63})/i;
+
+function labelledModel(screen) {
+  const text = String(screen || "");
+  const found = [LABELLED_MODEL_RE, SWITCHED_MODEL_RE].map((re) => lastMatch(text, re)).filter(Boolean);
+  // The one drawn last is the current one: a switch notice scrolls in under the header the
+  // session started with.
+  return found.sort((a, b) => a.index - b.index).at(-1)?.[1] || null;
+}
+
+// Codex opens a modal choice when a session nears its usage limit, over the input box, and
+// its first option switches the model. The wording is matched as well as the shape because
+// this is the dialog that cost three rounds in a real session: it is worth catching even when
+// the host redraws it in a shape `numberedChoice` does not recognise.
+// Both are anchored to the start of a line, behind nothing but frame glyphs: a dialog draws
+// its question as its own line, while an agent writing "approaching the limits of this
+// approach" or "should I switch to the new API?" in its answer has the words mid-sentence.
+const CODEX_LIMIT_RE = /^[\s|│┃▌>*•·❯›]*approaching[^\n]{0,40}\blimits?\b/i;
+const CODEX_SWITCH_RE = /^[\s|│┃▌>*•·❯›]*switch to\b[^\n?]{0,80}\?/i;
+
+function codexDialog(screen) {
+  const line = tail(screen, WINDOW_LINES * 2).find((l) => CODEX_LIMIT_RE.test(l) || CODEX_SWITCH_RE.test(l));
+  if (line) return { title: line.trim(), options: [] };
+  return numberedChoice(screen);
+}
+
+// A host can drop the Enter that should submit a pasted prompt, leaving the prompt in its
+// input box: collapsed into a placeholder such as Cursor's "[Pasted text #3 +6 lines]", or
+// shown in full. Cursor draws the input box between a line of ▄ and a line of ▀; an idle box
+// holds only its hint, such as "→ Add a follow-up".
+const IDLE_INPUT_HINTS = /^(?:→\s*)?(?:Add a follow-up|Plan, search, build anything|Ask, edit, or run anything)?$/i;
+
+// What the host's input box holds, or null when no box is drawn in this reading. Only the box
+// counts: a prompt the host already accepted is drawn into the transcript under the same
+// collapsed placeholder, so a placeholder anywhere on the screen says nothing about whether
+// anything is waiting to be sent.
+export function inputBoxContent(screen) {
+  const text = screen || "";
+  const lines = text.split("\n");
+  let bottom = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^\s*▀{10,}\s*$/.test(lines[i])) {
+      bottom = i;
+      break;
+    }
+  }
+  if (bottom < 0) return null;
+  let top = -1;
+  for (let i = bottom - 1; i >= 0; i--) {
+    if (/^\s*▄{10,}\s*$/.test(lines[i])) {
+      top = i;
+      break;
+    }
+  }
+  if (top < 0) return null;
+  return lines.slice(top + 1, bottom).map((l) => l.replace(/ctrl\+c to stop/i, "").trim()).filter(Boolean).join(" ");
+}
+
+// An input box with something in it that is not the host's own hint. This is the strict
+// reading, used to refuse to type and to report a round that never started, so it consults
+// nothing but the box.
+export function inputBoxBusy(screen) {
+  const content = inputBoxContent(screen);
+  return content !== null && !IDLE_INPUT_HINTS.test(content);
+}
+
+// The lenient reading, used only to decide whether to press the Enter a host dropped. A
+// collapsed placeholder anywhere in the reading counts here: pressing Enter on a pane whose
+// prompt was already accepted costs an empty submission, while missing the dropped Enter
+// costs the round, and this is only ever asked after herdr has reported the prompt stalled.
+export function hasPendingPaste(screen) {
+  return /\[Pasted text #\d+[^\]]*\]/.test(screen || "") || inputBoxBusy(screen);
+}
+
+// The generic reader: the dialog shape every host in the table draws some version of, the
+// pending-prompt shapes seen in real panes, and no model line, because a model line is only
+// usable when the host labels it.
+const GENERIC = {
+  dialog: (screen) => numberedChoice(screen),
+  model: () => null,
+  pendingPrompt: (screen) => inputBoxBusy(screen),
+};
+
+// Per host kind, keyed as the host table's `kind` is. A kind listed here with the generic
+// reader is a deliberate placeholder: it is where that host's own shapes go once a run has
+// shown them, and listing it keeps the next shape from being added to the generic reader,
+// where it would be applied to every other host as well.
+export const HOST_SCREENS = {
+  // Codex: the usage-limit dialog that this guard exists for, and a labelled model line in
+  // its session header and its /status output.
+  codex: { ...GENERIC, dialog: codexDialog, model: labelledModel },
+  // Claude Code: numbered permission and trust choices, which the generic shape covers. No
+  // model line is read: its footer does not label one in a shape worth betting a stop on.
+  claude: { ...GENERIC },
+  // Cursor: numbered choices, plus the input box whose dropped Enter `hasPendingPaste` finds.
+  cursor: { ...GENERIC },
+};
+
+export function hostScreen(kind) {
+  return HOST_SCREENS[kind] || GENERIC;
+}
+
+// Whether a model named on a screen is the model a binding asked for.
+//
+// Hosts do not draw model identifiers the way a binding writes them: a vendor or client prefix
+// is dropped, a display name is spaced and capitalised, a full identifier gains a date. What
+// they do keep is the end of the name, which is where a model's variant lives — the `-mini`
+// Codex offers to switch to, a `-max`, a `-fast`. So the two agree when the screen's name is
+// the *end* of the bound one, with only a prefix dropped, or when the bound name is the start
+// of the screen's with nothing but digits added. Anything else is a different variant, which
+// is the case this whole guard exists for: plain containment would call `gpt-x-mini` the same
+// model as `gpt-x`, and the round the relay is protecting is exactly the one that would then
+// run on the mini.
+//
+// A model nothing is known about on either side is never a mismatch, so an unbound round and
+// a host that draws no model line both pass.
+export function sameModel(bound, onScreen) {
+  if (!bound || !onScreen) return true;
+  const n = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const a = n(bound);
+  const b = n(onScreen);
+  if (!a || !b) return true;
+  if (a === b || a.endsWith(b)) return true;
+  return b.startsWith(a) && /^\d*$/.test(b.slice(a.length));
+}
+
+// Why the relay must not type into this pane, or null when nothing speaks against it.
+// `model` is the model the round is bound to, or null when the round has no binding and the
+// host's default model applies, in which case nothing on the screen can disagree with it.
+export function screenGuard({ kind, screen, model = null }) {
+  if (screen === null || screen === undefined) return null; // a read that failed is not evidence
+  const host = hostScreen(kind);
+  const dialog = host.dialog(screen);
+  if (dialog) return { reason: "dialog", says: redact(dialog.title || dialog.options[0] || "an unnamed choice") };
+  const onScreen = host.model(screen);
+  if (!sameModel(model, onScreen)) return { reason: "model", says: redact(onScreen), wanted: model };
+  if (host.pendingPrompt(screen)) return { reason: "input", says: null };
+  return null;
+}
+
+// The one line a refusal is announced with, for a human who is not watching the relay pane.
+// It names the pane and what was seen, and nothing else: a notification is read on a lock
+// screen, so it carries no more of the host's screen than the stop line already quotes.
+export function guardNotice({ guard, agent }) {
+  const where = `${agent.name} (${agent.host}, pane ${agent.pane})`;
+  if (guard.reason === "dialog") return `${where} has a choice open and was not prompted: "${guard.says}"`;
+  if (guard.reason === "model") return `${where} names model "${guard.says}", not the bound "${guard.wanted}"; it was not prompted`;
+  return `${where} already holds unsent text in its input box and was not prompted`;
+}
+
+// The stop line for a refusal. `typed` says which side of the prompt the relay is on, because
+// the two readings mean different things to the human: before, the round has not been sent and
+// nothing is lost; after, the round was sent into a pane that has since shown a dialog or
+// changed model, so whether it ran at all is now the question.
+export function guardStop({ guard, agent, id, typed = false }) {
+  const where = `${agent.host} session ${agent.name} (pane ${agent.pane})`;
+  const rerun = "then run the same command again to resume";
+  const misread = ` If pane ${agent.pane} holds no dialog, this is a misreading of its screen: rerun with --no-pane-guard.`;
+  if (guard.reason === "dialog") {
+    return typed
+      ? `${id}'s prompt went to ${where}, and that pane now has a choice open: "${guard.says}". The round may have been typed into it, and its Enter may have answered it, so whether the round ran — and on which model — is unknown. Read the pane, answer the choice, ${rerun}.${misread}`
+      : `${id} was not sent: ${where} has a choice open over its input box: "${guard.says}". A prompt typed there is swallowed and its Enter answers the choice, so the relay did not type it. Answer it in pane ${agent.pane}, ${rerun}.${misread}`;
+  }
+  if (guard.reason === "model") {
+    return typed
+      ? `${id}'s prompt went to ${where}, whose status line now names model "${guard.says}" instead of the bound "${guard.wanted}". The round may have run on a model this repository did not choose, or have been swallowed by whatever switched it. Read the pane, put the session back on "${guard.wanted}", ${rerun}.`
+      : `${id} was not sent: ${where} names model "${guard.says}" on its status line, but this round is bound to "${guard.wanted}". Put the session back on the bound model, or change the binding in AGENTS.md, ${rerun}.`;
+  }
+  return typed
+    ? `${id}'s prompt is still sitting unsent in the input box of ${where}, so the round never started. Submit or clear it in pane ${agent.pane}, ${rerun}.`
+    : `${id} was not sent: the input box of ${where} already holds unsent text, which a prompt typed now would be appended to. Submit or clear it in pane ${agent.pane}, ${rerun}.`;
+}
