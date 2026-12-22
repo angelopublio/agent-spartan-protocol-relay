@@ -22,3 +22,20 @@ Agent Spartan Protocol Relay moves Agent Spartan Protocol handoffs between codin
 ## Releases
 
 release-please opens a release pull request from Conventional Commit messages on `main`. Merging it tags the release and updates `CHANGELOG.md`, `package.json`, and the plugin manifest version.
+
+## Agent hosts
+
+| Binding | Host | Client context | Model | Effort |
+| --- | --- | --- | --- | --- |
+| planner | Claude Code | personal | claude-opus-5-6 | high |
+| reviewer.plan | Claude Code | personal | claude-opus-5-6 | high |
+| implementer | Claude Code | personal | claude-opus-5-6 | high |
+| reviewer.implementation | Codex | personal | gpt-6.1-terra | high |
+
+## Relay authority
+
+- A human starts every relay run. A phase takes at most three review cycles.
+- Every review runs in a fresh read-only session.
+- Commit, push, pull request, merge and release stay with the human.
+- Commit messages, pull requests, code comments and the changelog describe the change itself. They
+  never cite a task, a handoff, a review, or a path under `spartan/`.
