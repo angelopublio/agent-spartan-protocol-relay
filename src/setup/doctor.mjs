@@ -1,9 +1,9 @@
 // `spartan-relay doctor`: reports what is ready and what is missing, and changes nothing.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readBindings } from "../core/bindings.mjs";
-import { loadHosts, resolveHost } from "../core/hosts.mjs";
+import { accessArgs, loadHosts, resolveHost } from "../core/hosts.mjs";
+import { OPS_SETTING, canonical, configuredOpsRoot, insideCode, repoRoot } from "../core/roots.mjs";
 import {
   AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which,
 } from "./environment.mjs";
@@ -48,9 +48,9 @@ export function skillCheck(dir, name, hosts) {
   };
 }
 
-function repoRoot(cwd) {
+function repositoryOf(cwd) {
   try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return repoRoot(cwd);
   } catch {
     return null;
   }
@@ -83,9 +83,21 @@ export function checks({ cwd = process.cwd() } = {}) {
     add(c.state === "current" ? true : c.state === "missing" ? false : null, `Cursor detection fix: ${c.state}`, c.state === "missing" ? "run setup, or the herdr plugin action Spartan: install Cursor detection fix" : c.state === "different" ? `${c.target} differs from the shipped fix; review it` : "");
   }
 
-  const repo = repoRoot(cwd);
+  const repo = repositoryOf(cwd);
   if (repo) {
     add(null, `Repository ${path.basename(repo)}`);
+    // `ops` is null when the setting is not valid: nothing is then checked against the checkout
+    // in its place, because a run would not use it either.
+    const codeReal = canonical(repo);
+    let ops = null;
+    try {
+      const configured = configuredOpsRoot(repo);
+      ops = configured || codeReal;
+      add(true, `Operational root: ${configured ? `${configured} (${OPS_SETTING})` : "this checkout"}`);
+    } catch (e) {
+      add(false, `Operational root (${OPS_SETTING})`, e.message);
+    }
+    const external = Boolean(ops) && ops !== codeReal;
     let bindings = null;
     try {
       bindings = readBindings(repo);
@@ -103,12 +115,22 @@ export function checks({ cwd = process.cwd() } = {}) {
           /* reported below */
         }
         const cli = AGENTS.find((a) => a.host === host)?.command;
-        add(Boolean(cli && which(cli)), `${b.binding}: ${b.host}, ${b.model} ${b.effort}`, host ? `${cli} is not on PATH` : `unknown host ${b.host}`);
+        let refused = null;
+        if (host && external) {
+          try {
+            accessArgs({ host, kind: hosts[host].kind, mode: /^(reviewer|arbiter)\./.test(b.binding) ? "reviewer" : "producer", opsRoot: ops });
+          } catch (e) {
+            refused = e.message;
+          }
+        }
+        add(!refused && Boolean(cli && which(cli)), `${b.binding}: ${b.host}, ${b.model} ${b.effort}`, refused || (host ? `${cli} is not on PATH` : `unknown host ${b.host}`));
       }
     }
-    const ignored = output("git", ["-C", repo, "check-ignore", "-q", ".spartan-relay/x"]) !== null;
-    add(ignored, ".spartan-relay/ is git-ignored", "add .spartan-relay/ to .gitignore");
-    add(fs.existsSync(path.join(repo, "spartan", "tasks")) ? true : null, "spartan/tasks/ exists", "created by the first Spartan round");
+    // Captures have to be ignored only where they would enter the tree a reviewer is checked
+    // against, which an operational root outside the checkout never does.
+    const captures = ops && insideCode({ codeReal, ops }, ".spartan-relay");
+    if (captures) add(output("git", ["-C", codeReal, "check-ignore", "-q", `${captures}/x`]) !== null, `${captures}/ is git-ignored`, `add ${captures}/ to .gitignore`);
+    if (ops) add(fs.existsSync(path.join(ops, "spartan", "tasks")) ? true : null, `spartan/tasks/ exists${external ? " in the operational root" : ""}`, "created by the first Spartan round");
   }
   if (process.env.HERDR_ENV !== "1") add(null, "Not inside a herdr pane: run the relay from one");
   return out;

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { skillFileRefs, skillPresent, skillInstalled } from "../src/setup/environment.mjs";
-import { skillCheck } from "../src/setup/doctor.mjs";
+import { checks, skillCheck } from "../src/setup/doctor.mjs";
 
 const SKILL = [
   "---",
@@ -121,5 +122,46 @@ test("a skill directory is also found by its frontmatter name", () => {
     assert.equal(skillPresent(skills, "spartan-relay-cockpit"), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor shows the operational root, why one is not valid, and a binding that cannot reach it", () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-doctor-")));
+  const xdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir; // no machine-wide hosts.json may reach these checks
+  try {
+    const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
+    const [code, other] = ["code", "private"].map((name) => {
+      fs.mkdirSync(path.join(dir, name));
+      git(path.join(dir, name), "init");
+      return path.join(dir, name);
+    });
+    const ops = path.join(other, "project");
+    fs.mkdirSync(path.join(ops, "spartan", "tasks"), { recursive: true });
+    const rows = "| implementer | Codex | personal | m | high |\n| planner | Claude Code | personal | m | high |\n| reviewer.plan | Codex | personal | m | high |\n| arbiter.plan | Cursor | personal | m | none |\n";
+    fs.writeFileSync(path.join(code, "AGENTS.md"), `# R\n\n## Agent hosts\n\n| Binding | Host | Client context | Model | Effort |\n| --- | --- | --- | --- | --- |\n${rows}`);
+    const row = (start) => checks({ cwd: code }).find((r) => r.label.startsWith(start));
+    const refused = (binding) => /is not supported while the tasks are kept outside the checkout/.test(row(`${binding}:`).hint);
+
+    assert.deepEqual([row("Operational root").ok, row("Operational root").label], [true, "Operational root: this checkout"]);
+    assert.equal(row("spartan/tasks/ exists").ok, null);
+    assert.equal(row(".spartan-relay/ is git-ignored").ok, false);
+    assert.equal(refused("implementer"), false);
+
+    git(code, "config", "--local", "spartan.opsRoot", ops);
+    assert.deepEqual([row("Operational root").ok, row("Operational root").label], [true, `Operational root: ${ops} (spartan.opsRoot)`]);
+    assert.equal(row("spartan/tasks/ exists in the operational root").ok, true);
+    assert.equal(row(".spartan-relay/"), undefined); // its captures never enter this checkout
+    assert.deepEqual(["implementer", "planner", "reviewer.plan", "arbiter.plan"].map(refused), [true, false, false, true]);
+    assert.equal(row("implementer:").ok, false);
+
+    git(code, "config", "--local", "spartan.opsRoot", path.join(dir, "absent"));
+    assert.equal(row("Operational root").ok, false);
+    assert.match(row("Operational root").hint, /not an existing folder/);
+    assert.equal(row("spartan/tasks/ exists"), undefined); // the checkout is not checked in its place
+  } finally {
+    if (xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = xdg;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

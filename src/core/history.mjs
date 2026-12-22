@@ -9,8 +9,9 @@ import { Stop } from "./errors.mjs";
 // operational restarts a real run takes.
 //
 // A capture is named after the handoff identifier its round consumed and the phase it belongs to.
-// Keying on the identifier makes the record idempotent: re-running a handoff because the persist
-// round after it failed is the same round again, not another cycle.
+// Keying on the identifier makes the record idempotent: a handoff whose capture was renamed so
+// that it could run again is the same round again, not another cycle. A handoff whose capture
+// is still in place is not run again at all; see `recordedCapture`.
 const CAPTURE_RE = /^(HX-\d+)-(plan|implementation)-(review|arbitration)\.txt$/;
 
 // Captures written before the phase was part of the name. Nothing in such a name says which
@@ -40,7 +41,24 @@ export function blockedCaptureName(id, reviewKind, arbiter) {
   return captureName(id, reviewKind, arbiter).replace(/\.txt$/, ".blocked-on-host.txt");
 }
 
-const idValue = (id) => Number(id.slice(3));
+// The handoff a capture counts for, under either spelling, or null when its name counts for none.
+export function countsFor(name) {
+  return (CAPTURE_RE.exec(name) || LEGACY_RE.exec(name))?.[1] ?? null;
+}
+
+// The capture that already counts for a handoff, in any phase, or null. A verdict that is on
+// disk is never replaced by a second one for the same handoff.
+export function recordedCapture(repo, dir, id) {
+  return captureFiles(repo, dir).find((name) => countsFor(name) === id) || null;
+}
+
+// The nth name for a capture that does not count: a later one must not replace an earlier one,
+// and the number keeps the name outside both patterns.
+export function numberedName(name, n) {
+  return n < 2 ? name : name.replace(/\.txt$/, `.${n}.txt`);
+}
+
+export const idValue = (id) => Number(id.slice(3));
 const byId = (a, b) => idValue(a) - idValue(b);
 
 // One phase's durable state, read from capture names. `legacy` holds the phase-less names that
@@ -65,14 +83,17 @@ export function reviewHistory(names, reviewKind) {
   return { reviews, arbitration: arbitrations[0] || null, legacy };
 }
 
-export function readHistory(repo, dir, reviewKind) {
-  let names = [];
+function captureFiles(repo, dir) {
   try {
-    names = fs.readdirSync(path.join(repo, dir));
+    return fs.readdirSync(path.join(repo, dir)).sort();
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
+    return [];
   }
-  return reviewHistory(names, reviewKind);
+}
+
+export function readHistory(repo, dir, reviewKind) {
+  return reviewHistory(captureFiles(repo, dir), reviewKind);
 }
 
 // The number this round takes in its phase. The captures are the record, so correcting the

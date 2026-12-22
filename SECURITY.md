@@ -14,7 +14,9 @@ Please include, when safe: the affected version or commit, the affected componen
 
 - It never authenticates a user or provider and never invokes login, logout, or account selection. Each coding-agent CLI owns its own sign-in.
 - It reads no credential store and passes no credential to an agent. `hosts.json` holds launch flags and an invocation token such as `/spartan`, never a secret.
-- It starts reviewers with each CLI's read-only flags and stops the run if the working tree changes during a review.
+- It starts reviewers with each CLI's read-only flags and stops the run if the working tree, the current commit, the task file or the task's captures change during a review.
+- It does not limit what a reviewer may read. A reviewer can read files outside the project, so keeping tasks in a repository shared by several projects is not yet suitable for confidential client work.
+- With `spartan.opsRoot` set, it writes a lock file in the Git directory of the repository that holds the tasks, under `spartan-relay/locks/`. The file holds folder paths, a process id, a start time, and the handoff, agent name and pane of the round in progress. It is never versioned and holds no credential.
 - It never writes the task file; producer sessions do, under the Spartan protocol.
 - The herdr plugin actions run local commands with your user's permissions, like any herdr plugin. herdr does not review or sandbox plugin code; read the actions in `adapters/herdr/actions/` before installing.
 

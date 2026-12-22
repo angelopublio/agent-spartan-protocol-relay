@@ -88,3 +88,14 @@ export function withToken(hosts, host, prompt) {
   const token = hosts[host].token;
   return token ? `${token} ${prompt}` : `Use the spartan skill.\n\n${prompt}`;
 }
+
+// The extra launch arguments that let a session reach an operational root outside its
+// checkout, or none when `opsRoot` is null because the two are the same folder. Only the
+// combinations known to work are listed; any other one stops, because a session that cannot
+// reach the task file fails in the middle of a round instead of before it.
+export function accessArgs({ host, kind, mode, opsRoot }) {
+  if (!opsRoot) return [];
+  if (kind === "claude") return ["--add-dir", opsRoot];
+  if (kind === "codex" && mode === "reviewer") return []; // a read-only session may read any folder
+  throw new Stop(`${host} as ${mode} is not supported while the tasks are kept outside the checkout, in ${opsRoot}. Supported: Claude Code as producer or reviewer, and Codex as reviewer. Bind another host in AGENTS.md`);
+}

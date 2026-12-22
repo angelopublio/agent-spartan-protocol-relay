@@ -1,6 +1,7 @@
 import { Stop, log } from "./core/errors.mjs";
-import { STOP_EXIT, STOP_MARKER, installStopHandler, stopMessage, stopSignalOf } from "./core/interrupt.mjs";
-import { run, repoRoot } from "./core/relay.mjs";
+import { STOP_EXIT, STOP_MARKER, installStopHandler, stopIfSignalled, stopMessage, stopSignalOf } from "./core/interrupt.mjs";
+import { run } from "./core/relay.mjs";
+import { repoRoot, resolveRoots } from "./core/roots.mjs";
 import { agentNames, taskNumber, requireRole } from "./core/names.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,11 +21,16 @@ Usage (inside a herdr pane, from the target repository):
                                 print the agent-session name for a task number and a
                                 role (owner, producer, reviewer or arbiter), as the
                                 run will look for it: sp-<repo-hash>-<task>-<role>
+  spartan-relay ops-root        print the operational root: the folder that holds this
+                                repository's spartan/tasks/ and review captures
   spartan-relay setup [--yes]   install what is missing, asking before each step
   spartan-relay doctor          report what is ready and what is missing
   spartan-relay workspace [<dir>] [--label <name>]
                                 focus the repository's herdr workspace, or create it
                                 with a cockpit pane above a relay pane
+
+Run it from the code repository the agents work in. To keep that repository's tasks in another
+folder, set it there: git config --local spartan.opsRoot <absolute path>
 
 Before typing into any agent pane it reads that pane, and refuses to type when the host has a
 choice open over its input box, when the input box already holds unsent text, or when the
@@ -117,20 +123,37 @@ export function parseAgentNameArgs(argv) {
 }
 
 // Prints the one name a run will look for, so neither a human nor a cockpit has to build it.
-// The repository is resolved exactly as a run resolves it — from the task file's folder when
-// that file exists, and otherwise from here, which is the same answer anywhere in the same
-// checkout — because the planner's session is named before its task file exists.
+// The repository is resolved exactly as a run resolves it, from the current directory, and a
+// task file that a run from here would refuse is refused here too. A number alone needs no
+// task folder, because the planner's session is named before its task file exists. Outside any
+// repository there is no checkout to run in, so an existing task file stands for its own.
 function agentName(argv) {
   const { task, taskNo, role } = parseAgentNameArgs(argv);
   const file = path.resolve(task);
-  const from = fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? path.dirname(file) : process.cwd();
-  let repo;
+  const given = fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? file : null;
+  let from = process.cwd();
   try {
-    repo = repoRoot(from);
-  } catch {
-    throw new Stop(`${from} is not inside a Git repository; run this from the repository the task belongs to`);
+    repoRoot(from);
+  } catch (e) {
+    stopIfSignalled(e);
+    if (!given) throw new Stop(`${from} is not inside a Git repository; run this from the repository the task belongs to`);
+    from = path.dirname(given);
   }
-  process.stdout.write(`${agentNames(herdrAdapter.namePrefix, repo, taskNo).for(role)}\n`);
+  const { code } = resolveRoots(from, { task: given, requireTasks: false });
+  process.stdout.write(`${agentNames(herdrAdapter.namePrefix, code, taskNo).for(role)}\n`);
+}
+
+// Prints the operational root and nothing else, so a script can use the output as a path. A
+// stop goes to stderr for the same reason: it must never be captured as one.
+function opsRoot(argv) {
+  try {
+    if (argv.length) throw new Stop("usage: spartan-relay ops-root");
+    process.stdout.write(`${resolveRoots(process.cwd()).ops}\n`);
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    process.stderr.write(`✋ ${e.message}\n`);
+    process.exit(2);
+  }
 }
 
 export function main(argv) {
@@ -146,6 +169,7 @@ export function main(argv) {
     if (argv[0] === "doctor") process.exit(doctor() ? 0 : 1);
     if (argv[0] === "workspace") return workspace(argv.slice(1));
     if (argv[0] === "agent-name") return agentName(argv.slice(1));
+    if (argv[0] === "ops-root") return opsRoot(argv.slice(1));
     if (argv[0] === "setup") process.exit(setup({ yes: argv.includes("--yes") }) ? 0 : 1);
     const opts = parseArgs(argv);
     if (opts.help) {

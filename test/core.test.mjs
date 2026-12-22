@@ -6,11 +6,12 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Stop } from "../src/core/errors.mjs";
-import { DEFAULT_HOSTS, resolveHost, hostForKind, withToken } from "../src/core/hosts.mjs";
+import { DEFAULT_HOSTS, accessArgs, resolveHost, hostForKind, withToken } from "../src/core/hosts.mjs";
 import { parseBindings, bindingFor, modelArgs } from "../src/core/bindings.mjs";
 import { parseTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse, MIN_CAPTURE_BODY_LINES } from "../src/core/task.mjs";
-import { afterReview, persistPrompt, blockedStop } from "../src/core/relay.mjs";
-import { reviewHistory, reviewCycle, readHistory, captureName, lostCaptureName, blockedCaptureName } from "../src/core/history.mjs";
+import { abandonedRound, afterReview, changedParts, folderFingerprint, persistPrompt, blockedStop } from "../src/core/relay.mjs";
+import { rerunNotes, stopMessage } from "../src/core/interrupt.mjs";
+import { reviewHistory, reviewCycle, readHistory, captureName, lostCaptureName, blockedCaptureName, countsFor, numberedName, recordedCapture } from "../src/core/history.mjs";
 import { agentNames, repoHash, taskNumber, requireRole, REPO_HASH_LENGTH, NAME_ROLES } from "../src/core/names.mjs";
 import { parseArgs, parseAgentNameArgs } from "../src/cli.mjs";
 import { choosePaneSplit, MIN_AGENT_COLS } from "../src/adapters/herdr/adapter.mjs";
@@ -622,4 +623,95 @@ test("a legacy name is adopted only from a session working in this repository", 
   assert.equal(inRepo(repo, "/elsewhere"), false);
   assert.equal(inRepo(repo, undefined), false);
   assert.equal(inRepo(undefined, repo), false);
+});
+
+test("accessArgs grants the other folder only to the combinations known to work", () => {
+  const args = (host, kind, mode, opsRoot = "/ops") => accessArgs({ host, kind, mode, opsRoot });
+  for (const mode of ["producer", "reviewer"]) assert.deepEqual(args("Claude Code", "claude", mode), ["--add-dir", "/ops"]);
+  assert.deepEqual(args("Codex", "codex", "reviewer"), []);
+  for (const [host, kind, mode] of [["Codex", "codex", "producer"], ["Cursor", "cursor", "reviewer"], ["Grok", "grok", "producer"], ["Other", "other", "reviewer"]]) {
+    assert.throws(() => args(host, kind, mode), (e) => e instanceof Stop && e.message.startsWith(`${host} as ${mode} is not supported`));
+    assert.deepEqual(args(host, kind, mode, null), []); // the tasks are in the checkout: nothing to grant
+  }
+});
+
+test("a capture is found for its handoff in any phase, and a numbered name counts for none", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-test-"));
+  try {
+    const write = (name) => fs.writeFileSync(path.join(tmp, name), "");
+    assert.equal(recordedCapture(tmp, "absent", "HX-002"), null);
+    for (const name of [blockedCaptureName("HX-002", "plan", false), numberedName(lostCaptureName("HX-002", "plan", false), 2), "HX-0021-plan-review.txt"]) write(name);
+    assert.equal(recordedCapture(tmp, ".", "HX-002"), null);
+    write(captureName("HX-002", "plan", true));
+    assert.equal(recordedCapture(tmp, ".", "HX-002"), "HX-002-plan-arbitration.txt");
+    assert.equal(countsFor("HX-003-review.txt"), "HX-003");
+    const blocked = blockedCaptureName("HX-002", "plan", false);
+    assert.equal(numberedName(blocked, 1), blocked);
+    assert.equal(numberedName(blocked, 2), "HX-002-plan-review.blocked-on-host.2.txt");
+    assert.equal(countsFor(numberedName(blocked, 2)), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("changedParts names every part a read-only round changed", () => {
+  const before = { "the working tree": 1, "the task file": 1, "the task's captures": 1 };
+  assert.equal(changedParts(before, { ...before }), null);
+  assert.equal(changedParts(before, { ...before, "the task file": 2 }), "the task file");
+  assert.equal(changedParts(before, { "the working tree": 2, "the task file": 2, "the task's captures": 2 }), "the working tree, the task file and the task's captures");
+});
+
+test("abandonedRound compares numbers, not spellings, and stops on a task it cannot place", () => {
+  const round = { id: "HX-999", readOnly: false, persists: false, agent: "a", pane: "p" };
+  assert.equal(abandonedRound(round, { status: "active", handoff_id: "HX-1000", next_handoff_id: "HX-1001" }), null);
+  assert.equal(abandonedRound(round, { status: "blocked", handoff_id: "HX-998", next_handoff_id: "none" }), null);
+  for (const meta of [{ status: "active", handoff_id: "none", next_handoff_id: "none" }, { status: "active" }]) assert.match(abandonedRound(round, meta), /unclear/);
+  assert.match(abandonedRound({ ...round, readOnly: true }, { status: "active" }), /must not advance/);
+});
+
+test("a stop says what a rerun meets only when something is left behind", () => {
+  assert.equal(rerunNotes(), "");
+  const between = stopMessage("SIGINT", { capture: "c.txt" });
+  assert.match(between, /between rounds.*already captured in c\.txt/);
+  assert.doesNotMatch(between, /run lock/);
+  const round = { id: "HX-003", doing: "the round", name: "a", pane: "p", rel: "t.md" };
+  assert.match(stopMessage("SIGINT", round), /from the task file\.$/);
+  assert.match(stopMessage("SIGINT", { ...round, lock: "/l.json" }), /from the task file\. The run lock \/l\.json stays in place/);
+});
+
+test("folderFingerprint reads what links lead to, and ends on loops and broken links", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-test-"));
+  try {
+    const dir = path.join(tmp, "captures");
+    const elsewhere = path.join(tmp, "elsewhere");
+    fs.mkdirSync(path.join(elsewhere, "deep"), { recursive: true });
+    fs.mkdirSync(dir);
+    const file = path.join(tmp, "file.txt");
+    const deep = path.join(elsewhere, "deep", "a.txt");
+    const later = path.join(tmp, "later.txt");
+    fs.writeFileSync(file, "one");
+    fs.writeFileSync(deep, "one");
+    fs.symlinkSync(file, path.join(dir, "file-link"));
+    fs.symlinkSync(elsewhere, path.join(dir, "folder-link"));
+    fs.symlinkSync(later, path.join(dir, "broken-link"));
+    fs.symlinkSync("self-link", path.join(dir, "self-link"));
+    fs.symlinkSync(dir, path.join(elsewhere, "back-link"));
+
+    let last = folderFingerprint(dir);
+    assert.equal(folderFingerprint(dir), last);
+    for (const [what, act] of [
+      ["a linked file", () => fs.writeFileSync(file, "two")],
+      ["a file in a linked folder", () => fs.writeFileSync(deep, "two")],
+      ["a new file in a linked folder", () => fs.writeFileSync(path.join(elsewhere, "new"), "")],
+      ["a broken link that now leads somewhere", () => fs.writeFileSync(later, "")],
+    ]) {
+      act();
+      const now = folderFingerprint(dir);
+      assert.notEqual(now, last, what);
+      last = now;
+    }
+    assert.equal(folderFingerprint(path.join(tmp, "absent")), "");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
