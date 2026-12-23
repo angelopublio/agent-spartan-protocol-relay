@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.4.0...v0.5.0) (2026-12-23)
+
+
+### Features
+
+* set the review limit in AGENTS.md ([53788a2](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/53788a2c9fe1e16ecd30e4f28ceb3da42a0979d2))
+
 ## [0.4.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.3.0...v0.4.0) (2026-12-23)
 
 
