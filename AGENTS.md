@@ -32,10 +32,23 @@ release-please opens a release pull request from Conventional Commit messages on
 | implementer | Claude Code | personal | claude-opus-5-6 | high |
 | reviewer.implementation | Grok | personal | grok-4.7 | high |
 
+## Spartan tasks
+
+Storage: external
+
+| Action | Task files | Code |
+| --- | --- | --- |
+| Commit | always | ask |
+| Push | always | ask |
+| Pull request | - | ask |
+| Merge | - | ask |
+
 ## Relay authority
 
 - A human starts every relay run. A phase takes at most three review cycles.
 - Every review runs in a fresh read-only session.
-- Commit, push, pull request, merge and release stay with the human.
+- Code stays with the human: commit, push, pull request and merge need their OK each time, and a
+  release is always their own step. The cockpit commits and pushes task files as `## Spartan tasks`
+  says. The relay does none of this.
 - Commit messages, pull requests, code comments and the changelog describe the change itself. They
   never cite a task, a handoff, a review, or a path under `spartan/`.

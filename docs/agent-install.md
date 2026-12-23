@@ -37,11 +37,17 @@ What setup installs when it is missing, and never replaces when present:
 spartan-relay doctor
 ```
 
-Report every line marked `✖` with its suggested fix. A skill line fails when `SKILL.md` is missing, when a file it references beside itself is missing, or when the same skill is installed more than once under that host's skill folder. Run `doctor` from inside a repository to also check that repository's `AGENTS.md` bindings and `.gitignore`, and whether each bound host trusts its folders. Trusting a folder is your user's decision, so report the command such a row gives and do not run it.
+Report every line marked `✖` with its suggested fix. A skill line fails when `SKILL.md` is missing, when a file it references beside itself is missing, or when the same skill is installed more than once under that host's skill folder. Run `doctor` from inside a repository to also check that repository's `AGENTS.md` bindings and `.gitignore`, and whether each bound host trusts its folders. Trusting a folder is your user's decision, so report the command such a row gives and do not run it. Rows about task files that start with `•` are information, not something to fix: mention them, and commit nothing.
 
 ## 4. Prepare a repository, if your user asks
 
-Follow "Set up a repository" in the README: add `.spartan-relay/` to `.gitignore`, add the `## Agent hosts` table to `AGENTS.md` with your user's choice of host, model and effort per role, and state the relay's authority in their words. Do not choose models for them.
+Read [Configure a project](configure-a-project.md) and follow "Set up a repository" in the README. Ask your user first, and choose none of these for them:
+
+1. **Where do the tasks go?** In this repository (`Storage: repository`), or in another one, usually private (`Storage: external`). For another one, ask for the folder that will hold this project's `spartan/`, and set it with `git config --local spartan.opsRoot <absolute path>`. Never write that folder in `AGENTS.md`.
+2. **Which host, model and effort does each role use**, and which alias goes in `Client context`? The alias is visible to anyone who can read the repository.
+3. **What may the cockpit do?** Propose `ask` for every action. Say that `always` exists, and what it means, but never choose it for them.
+
+Then add `.spartan-relay/` to `.gitignore`, add `## Agent hosts` and `## Spartan tasks` to `AGENTS.md` with their answers, state the relay's authority in their words, and run `spartan-relay doctor` in the repository. Show them the changes and commit only if they ask you to.
 
 ## 5. Tell your user how to start
 

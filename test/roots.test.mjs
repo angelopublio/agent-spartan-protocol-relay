@@ -8,7 +8,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Stop } from "../src/core/errors.mjs";
-import { insideCode, resolveRoots, sessionMismatch } from "../src/core/roots.mjs";
+import { insideCode, operationalRoot, resolveRoots, sessionMismatch } from "../src/core/roots.mjs";
 import { agentNames } from "../src/core/names.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/spartan-relay.mjs", import.meta.url));
@@ -134,6 +134,200 @@ test("ops-root prints one path, and a setting that is not valid never falls back
 
     assert.equal(cli(dir, "ops-root").status, 2);
     assert.equal(cli(code, "ops-root", "extra").status, 2);
+  });
+});
+
+// `ops-root` in a checkout: the folder it prints, or what it says when it stops. A stop prints
+// nothing on stdout, where a script would read a folder.
+function opsRootIn(cwd) {
+  const res = cli(cwd, "ops-root");
+  if (res.status === 0) return res.stdout.replace(/\n$/, "");
+  assert.deepEqual([res.status, res.stdout], [2, ""], res.stderr);
+  return res.stderr;
+}
+const agents = (dir, ...lines) => fs.writeFileSync(path.join(dir, "AGENTS.md"), ["# R", "", "## Spartan tasks", "", ...lines, "", "## Other", "", "Storage: other", ""].join("\n"));
+const SET = "git config --local spartan.opsRoot <absolute path>";
+const UNSET = "git config --local --unset-all spartan.opsRoot";
+
+// Every folder the tasks can be in, and the two things that say so. The checkout always has a
+// `spartan/tasks/` of its own, so an answer that fell back to it would show.
+function withStorage(body) {
+  withRepositories(({ dir, code, private_, ops, set }) => {
+    taskIn(code);
+    const sub = path.join(code, "packages", "part");
+    fs.mkdirSync(sub, { recursive: true });
+    const tree = path.join(dir, "tree");
+    git(code, "worktree", "add", tree);
+    // The commands a message names, run as a human would run them.
+    const run = (command, value) => execFileSync("sh", ["-c", command.replace("<absolute path>", `'${value}'`)], { cwd: code });
+    const reset = (line, value = null) => {
+      spawnSync("git", ["-C", code, "config", "--local", "--unset-all", "spartan.opsRoot"]);
+      if (value !== null) set(value);
+      agents(code, ...(line === null ? [] : [line]));
+    };
+    body({ dir, code, private_, ops, sub, tree, set, run, reset });
+  });
+}
+
+test("AGENTS.md and the setting together say where the tasks are", () => {
+  withStorage(({ code, ops, sub, tree, reset }) => {
+    for (const [line, value, want, storage] of [
+      ["Storage: external", ops, ops, "external"],
+      ["Storage: repository", null, code, "repository"],
+      [null, null, code, null],
+      [null, ops, ops, null],
+      [null, sub, sub, null],
+      [null, tree, tree, null],
+    ]) {
+      reset(line, value);
+      assert.equal(opsRootIn(code), want);
+      const { ops: found, configured } = resolveRoots(code);
+      assert.deepEqual([found, configured], [want, value !== null]);
+      assert.deepEqual(operationalRoot(code), { ops: want, configured: value !== null, storage });
+    }
+
+    // Without the section, and without the file.
+    reset(null);
+    for (const change of [() => fs.writeFileSync(path.join(code, "AGENTS.md"), "# R\n\nStorage: external\n"), () => fs.rmSync(path.join(code, "AGENTS.md"))]) {
+      change();
+      assert.equal(operationalRoot(code).storage, null);
+      assert.equal(opsRootIn(code), code);
+    }
+  });
+});
+
+test("a run, ops-root and agent-name stop when AGENTS.md and the setting do not agree", () => {
+  withStorage(({ dir, code, ops, sub, tree, set, run, reset }) => {
+    const stops = (says) => {
+      const told = opsRootIn(code);
+      assert.match(told, says);
+      assert.throws(() => resolveRoots(code), (e) => e instanceof Stop && says.test(e.message));
+      assert.throws(() => resolveRoots(code, { task: path.join(code, "spartan", "tasks", "0042-x.md") }), (e) => e instanceof Stop && says.test(e.message));
+      return told;
+    };
+
+    // `external` with nothing set, as on a new machine.
+    reset("Storage: external");
+    const unset = stops(/"Storage: external", and spartan\.opsRoot is not set/);
+    assert.ok(unset.includes(SET) && !unset.includes(code), unset);
+    assert.equal(cli(code, "agent-name", "0042", "owner").status, 2);
+    run(SET, ops);
+    assert.equal(opsRootIn(code), ops);
+
+    // `external` with a folder of this same repository.
+    for (const folder of [sub, tree, code]) {
+      reset("Storage: external", folder);
+      const same = stops(/belongs to this same repository/);
+      assert.ok(same.includes(`"${folder}"`) && same.includes("remove the Storage line") && same.includes(SET), same);
+      agents(code);
+      assert.equal(opsRootIn(code), folder);
+      agents(code, "Storage: external");
+      run(SET, ops);
+      assert.equal(opsRootIn(code), ops);
+    }
+
+    // `repository` with any value, valid or not.
+    const absent = path.join(dir, "absent");
+    for (const value of [ops, sub, absent, "relative", ""]) {
+      reset("Storage: repository", value);
+      const both = stops(/"Storage: repository", and spartan\.opsRoot is ".*": the two disagree/);
+      assert.ok(both.includes(`is "${value}"`) && both.includes(UNSET) && !both.includes(SET), both);
+      run(UNSET);
+      assert.equal(opsRootIn(code), code);
+    }
+    reset("Storage: repository", ops);
+    git(code, "config", "--local", "--add", "spartan.opsRoot", sub);
+    stops(/the two disagree/);
+    run(UNSET);
+    assert.equal(opsRootIn(code), code);
+    // The other way out: keep the folder and correct AGENTS.md.
+    reset("Storage: repository", ops);
+    agents(code, "Storage: external");
+    assert.equal(opsRootIn(code), ops);
+    reset("Storage: repository", sub);
+    agents(code);
+    assert.equal(opsRootIn(code), sub);
+    // With a folder that does not exist, that way leads on to a valid one.
+    reset("Storage: external", absent);
+    stops(/not an existing folder.*Set one valid folder/);
+    set(ops);
+    assert.equal(opsRootIn(code), ops);
+  });
+});
+
+test("a Storage value that is neither of the two stops, and every way out it names leads out", () => {
+  withStorage(({ code, ops, sub, tree, run, reset }) => {
+    for (const value of [null, ops]) {
+      for (const [line, shown] of [["Storage: elsewhere", "elsewhere"], ["Storage:", "Storage:"], ["Storage", "Storage"], ["Storage: external.", "external."], ["Storage external", "Storage external"], ["Storage = external", "Storage = external"], ["Storage: external\nStorage: external", "and"], ["Storage: external\n- Storage: repository", "repository"]]) {
+        reset(line, value);
+        const told = opsRootIn(code);
+        assert.match(told, /under ## Spartan tasks, and it needs one line with one of two values/, line);
+        assert.ok(told.includes(shown) && !told.includes(code), told);
+      }
+      const told = opsRootIn(code);
+      for (const way of ['"Storage: external"', '"Storage: repository"', "no Storage line", SET, UNSET]) assert.ok(told.includes(way), told);
+
+      agents(code, "Storage: external");
+      run(SET, ops);
+      assert.equal(opsRootIn(code), ops);
+      agents(code, "Storage: repository");
+      run(UNSET);
+      assert.equal(opsRootIn(code), code);
+      for (const folder of [sub, tree]) {
+        agents(code);
+        run(SET, folder);
+        assert.equal(opsRootIn(code), folder);
+      }
+    }
+  });
+});
+
+test("a Storage line is read in the spellings Markdown gives it, and only in its section", () => {
+  withStorage(({ code, reset }) => {
+    reset(null);
+    const says = (...lines) => {
+      agents(code, ...lines);
+      return operationalRoot(code).storage;
+    };
+    for (const line of ["Storage: repository", "storage:repository", "- Storage: Repository", "* **Storage:** repository", "+ **Storage**: `repository`", "`Storage: repository`", "  Storage : REPOSITORY  ", "Storage: repository\r"]) assert.equal(says(line), "repository", line);
+    for (const line of ["The storage: external", "Storages: external", "<!-- Storage: external -->", "| Commit | ask | ask |"]) assert.equal(says(line), null, line);
+    for (const heading of ["## Spartan tasks  ", "## spartan tasks", "## Spartan tasks ##"]) {
+      fs.writeFileSync(path.join(code, "AGENTS.md"), `${heading}\nStorage: repository\n`);
+      assert.equal(operationalRoot(code).storage, "repository", heading);
+    }
+    fs.writeFileSync(path.join(code, "AGENTS.md"), "## Spartan tasks\n\n### Where\n\nStorage: repository\n\n# Next\n\nStorage: external\n");
+    assert.equal(operationalRoot(code).storage, "repository");
+  });
+});
+
+test("with Storage: repository no message advises a folder that would disagree with it", () => {
+  withStorage(({ code, ops, sub, reset }) => {
+    reset("Storage: repository");
+    const refused = (task) => {
+      let message = null;
+      assert.throws(() => resolveRoots(code, { task }), (e) => e instanceof Stop && Boolean((message = e.message)));
+      assert.ok(!message.includes("git config"), message);
+      return message;
+    };
+    assert.match(refused(taskIn(ops)), /belongs to the Git repository .*private, not to .*Storage: repository/);
+    assert.match(refused(taskIn(sub)), /is not directly under .*Name a task there$/);
+    fs.rmSync(path.join(code, "spartan"), { recursive: true });
+    assert.match(refused(null), /has no spartan\/tasks\/ yet/);
+    assert.match(opsRootIn(code), /has no spartan\/tasks\/ yet/);
+    // The planner is still named before the first task exists.
+    assert.equal(cli(code, "agent-name", "0042", "owner").status, 0);
+  });
+});
+
+test("AGENTS.md is read in the worktree a command runs in, and the setting is shared", () => {
+  withStorage(({ code, ops, tree, reset }) => {
+    taskIn(tree);
+    reset("Storage: external", ops);
+    assert.deepEqual([operationalRoot(code).storage, operationalRoot(tree).storage], ["external", null]);
+    assert.deepEqual([opsRootIn(code), opsRootIn(tree)], [ops, ops]);
+    reset("Storage: external");
+    assert.match(opsRootIn(code), /is not set/);
+    assert.equal(opsRootIn(tree), tree);
   });
 });
 
