@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.3.0...v0.4.0) (2026-12-23)
+
+
+### Features
+
+* say in AGENTS.md where the tasks are and what the cockpit may commit ([b4ea8f3](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/b4ea8f3e70540542e000f84fe5c38a558ad6bd89))
+
 ## [0.3.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.2.0...v0.3.0) (2026-12-23)
 
 
