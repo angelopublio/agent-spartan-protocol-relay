@@ -349,8 +349,10 @@ test("with a setting that is not valid no block commits, pushes or touches the c
 
 test("the example is the same text in the skill, the document and this repository", () => {
   const section = fs.readFileSync(file("AGENTS.md"), "utf8").match(/^## Spartan tasks\n[\s\S]*?(?=\n## )/m)[0].trimEnd();
-  assert.match(section, /^Storage: external$/m);
-  for (const [name, text] of [["the skill", SKILL], ["the document", fs.readFileSync(file("docs/configure-a-project.md"), "utf8")]]) {
+  assert.match(section, /^Storage: external\nReview cycles: 3$/m);
+  const document = fs.readFileSync(file("docs/configure-a-project.md"), "utf8");
+  for (const [name, text] of [["the skill", SKILL], ["the document", document]]) {
     assert.ok(text.includes(`\`\`\`markdown\n${section}\n\`\`\``), name);
   }
+  assert.match(document, /^```markdown\n## Spartan tasks\n\nStorage: repository\nReview cycles: 3\n/m); // its second example
 });

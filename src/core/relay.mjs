@@ -10,6 +10,7 @@ import { readTask, nextAction, lastVerdict, captureBodyLines, capturedTheRespons
 import { readHistory, reviewCycle, recordedCapture, countsFor, captureName, lostCaptureName, blockedCaptureName, numberedName, idValue } from "./history.mjs";
 import { agentNames, taskNumber } from "./names.mjs";
 import { insideCode, resolveRoots } from "./roots.mjs";
+import { describeLimit, reviewLimit } from "./tasks-section.mjs";
 import { busyAgentStop, clearByHand, createLock, describeLock, lockPath, readLock, refuseLiveLock, takeOverLock } from "./lock.mjs";
 
 // Tripwire: a read-only reviewer must leave the working tree untouched.
@@ -232,6 +233,10 @@ export function run(opts, adapter, onDispatch = () => {}) {
   // The agents work in `repo`; the task and everything recorded about it live in `ops`.
   const roots = resolveRoots(cwd, { task: given });
   const { code: repo, ops, external, task: taskPath } = roots;
+  // Read once, so an edit of AGENTS.md while the run goes on takes effect in the next one.
+  const review = reviewLimit(repo, opts.maxCycles);
+  const maxCycles = review.limit;
+  log(`review limit: ${describeLimit(review)}`);
   const hosts = loadHosts(repo);
   const rel = path.relative(ops, taskPath);
   const taskNo = taskNumber(taskPath);
@@ -255,7 +260,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
     const cycle = reviewCycle(history, {
       reviewKind: action.reviewKind,
       id: action.id,
-      maxCycles: opts.maxCycles,
+      maxCycles,
       arbiter: action.role === "arbiter",
       dir: show(taskCaptures),
     });
@@ -263,7 +268,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
   };
   const logPhase = (action, { history, cycle }) => {
     const spent = history.reviews.length ? history.reviews.join(", ") : "none";
-    log(`${action.reviewKind} phase: ${action.role === "arbiter" ? "arbitration" : `review ${cycle} of ${opts.maxCycles}`}; captured so far: ${spent}`);
+    log(`${action.reviewKind} phase: ${action.role === "arbiter" ? "arbitration" : `review ${cycle} of ${maxCycles}`}; captured so far: ${spent}`);
     if (history.legacy.length) log(`!  ${history.legacy.join(", ")} in ${show(taskCaptures)} name no phase; counted against the ${action.reviewKind} phase`);
   };
 
@@ -326,7 +331,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
     const access = accessArgs({ host, kind: h.kind, mode, opsRoot: state.opsRoot });
     if (action.role !== "arbiter") {
       const arb = state.bindings?.[`arbiter.${action.reviewKind}`];
-      log(`arbiter.${action.reviewKind}: ${arb ? `${arb.host}, ${arb.model} ${arb.effort}, after review ${opts.maxCycles} without APPROVED` : "not bound; the run stops at the cycle limit"}`);
+      log(`arbiter.${action.reviewKind}: ${arb ? `${arb.host}, ${arb.model} ${arb.effort}, after review ${maxCycles} without APPROVED` : "not bound; the run stops at the cycle limit"}`);
     }
     refuseRecorded(action);
     if (external) log(`roots: agents work in ${repo}; the task and its captures are in ${ops}`);
@@ -389,7 +394,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
         const reviewer = adapter.startAgent(state, host, "reviewer", names.for(arbiter ? "arbiter" : "reviewer"), binding);
         const watched = { repo, taskPath, captures: path.join(ops, taskCaptures) };
         const before = readOnlyState(watched);
-        log(`→  ${action.id} ${action.role} (${arbiter ? `${action.reviewKind} arbitration` : `${action.reviewKind} review ${phase.cycle}/${opts.maxCycles}`}) on ${host}`);
+        log(`→  ${action.id} ${action.role} (${arbiter ? `${action.reviewKind} arbitration` : `${action.reviewKind} review ${phase.cycle}/${maxCycles}`}) on ${host}`);
         dispatch(
           reviewer,
           { id: action.id, doing: arbiter ? `the ${action.reviewKind} arbitration` : `the ${action.reviewKind} review`, role: action.role, readOnly: true },
@@ -449,7 +454,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
           arbiter,
           reviewKind: action.reviewKind,
           cycle: phase.cycle,
-          maxCycles: opts.maxCycles,
+          maxCycles,
           arbiterBound: Boolean(state.bindings?.[`arbiter.${action.reviewKind}`]),
         });
         log(`→  persist ${action.id} (${authorization}) on ${state.producer.host}`);

@@ -5,6 +5,7 @@ import { readBindings } from "../core/bindings.mjs";
 import { accessArgs, loadHosts, resolveHost } from "../core/hosts.mjs";
 import { lockPath } from "../core/lock.mjs";
 import { OPS_SETTING, canonical, insideCode, operationalRoot, repoRoot, sameRepository } from "../core/roots.mjs";
+import { describeLimit, reviewLimit } from "../core/tasks-section.mjs";
 import {
   AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which, withoutHardLinks,
 } from "./environment.mjs";
@@ -115,6 +116,11 @@ export function checks({ cwd = process.cwd() } = {}) {
       if (suggest) add(null, "AGENTS.md does not say where the tasks are", "add Storage: external under ## Spartan tasks");
     } catch (e) {
       add(false, `Operational root (${OPS_SETTING})`, e.message);
+    }
+    try {
+      add(true, `Review limit: ${describeLimit(reviewLimit(repo))}`);
+    } catch (e) {
+      add(false, "Review limit", e.message);
     }
     const external = Boolean(ops) && ops !== codeReal;
     if (configured) {

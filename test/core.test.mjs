@@ -313,6 +313,7 @@ test("parseArgs reads options and rejects unknown ones", () => {
   const o = parseArgs(["spartan/tasks/0001-x.md", "--max-cycles", "2", "--dry-run"]);
   assert.equal(o.maxCycles, 2);
   assert.equal(o.dryRun, true);
+  assert.equal(parseArgs(["spartan/tasks/0001-x.md"]).maxCycles, null); // not given
   assert.throws(() => parseArgs(["--nope"]), Stop);
   assert.throws(() => parseArgs([]), Stop);
 });

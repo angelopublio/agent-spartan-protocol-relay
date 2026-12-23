@@ -81,7 +81,7 @@ Use a fresh sentinel each run: an old one stays in the scrollback and would matc
 
 Give the wait a `--timeout` rather than letting it block forever, and treat a timeout as "read the pane and wait again", never as the run having failed: one wait covers many rounds, so a task can outlast any timeout you pick. An hour is long enough that a timeout means something is wrong, and short enough that the cockpit does not hang on an end that prints nothing at all — the process killed outright, or the pane losing the sentinel. Both ordinary ends do print: the relay bounds every round, and it announces its own stop (`⏹`, exit 130).
 
-Stop a running relay with `herdr pane send-keys <relay-pane> C-c`. The relay prints one `⏹` line naming the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. That agent is not signalled and keeps working: let its round finish before you do anything with its pane. Rerunning the same command resumes from the task file, unless the `⏹` line names a captured verdict or a run lock; then the next run checks that first and may stop there.
+Stop a running relay with `herdr pane send-keys <relay-pane> C-c`. The relay prints one `⏹` line naming the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. That agent is not signalled and keeps working: let its round finish before you do anything with its pane. Settle the review limit again before you rerun: the command may need another `--max-cycles` or none. The rerun resumes from the task file, unless the `⏹` line names a captured verdict or a run lock; then it checks that first and may stop there.
 
 ## Agent state
 

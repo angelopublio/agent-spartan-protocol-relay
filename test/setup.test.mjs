@@ -197,3 +197,28 @@ test("doctor shows the operational root, why one is not valid, and a binding tha
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("doctor shows the review limit in use, and a line that is not valid needs attention", () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-doctor-")));
+  try {
+    execFileSync("git", ["-C", dir, "init"], { stdio: "ignore" });
+    const says = (text) => fs.writeFileSync(path.join(dir, "AGENTS.md"), `# R\n\n## Spartan tasks\n\n${text}\n`);
+    const row = (start) => checks({ cwd: dir }).find((r) => r.label.startsWith(start));
+    assert.deepEqual(row("Review limit"), { ok: true, label: "Review limit: 3 per phase (default)", hint: "" });
+    says("Review cycles: 5");
+    assert.deepEqual(row("Review limit"), { ok: true, label: "Review limit: 5 per phase (AGENTS.md)", hint: "" });
+
+    // Neither row depends on the other.
+    for (const storage of ["Storage: repository", "Storage: external"]) {
+      says(`${storage}\nReview cycles: three`);
+      const rows = checks({ cwd: dir });
+      const at = rows.findIndex((r) => r.label === "Review limit");
+      assert.equal(rows[at].ok, false);
+      assert.match(rows[at].hint, /says "Review cycles: three" .*Write one line such as "Review cycles: 3"/);
+      assert.ok(rows[at - 1].label.startsWith("Operational root"));
+      assert.equal(rows[at - 1].ok, storage === "Storage: repository");
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

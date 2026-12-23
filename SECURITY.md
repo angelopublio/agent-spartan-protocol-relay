@@ -21,7 +21,7 @@ Please include, when safe: the affected version or commit, the affected componen
 - It does not limit what a reviewer may read. A reviewer can read files outside the project, and on macOS a Grok reviewer's network is limited through proxy settings but not blocked, so keeping tasks in a repository shared by several projects is not yet suitable for confidential client work.
 - With `spartan.opsRoot` set, it writes a lock file in the Git directory of the repository that holds the tasks, under `spartan-relay/locks/`. The file holds folder paths, a process id, a start time, and the handoff, agent name and pane of the round in progress. It is never versioned and holds no credential.
 - It never writes the task file; producer sessions do, under the Spartan protocol.
-- It never commits, pushes, opens a pull request or merges, in any repository. From the `## Spartan tasks` section of `AGENTS.md` it reads only `Storage`.
+- It never commits, pushes, opens a pull request or merges, in any repository. From the `## Spartan tasks` section of `AGENTS.md` it reads only `Storage` and `Review cycles`.
 - The herdr plugin actions run local commands with your user's permissions, like any herdr plugin. herdr does not review or sandbox plugin code; read the actions in `adapters/herdr/actions/` before installing.
 
 ## What the cockpit does with your Git access
@@ -32,6 +32,7 @@ The cockpit is an agent session that follows the `spartan-relay-cockpit` skill. 
 - Before it commits task files kept in another repository, it asks that repository's host whether the repository is public, for GitHub with `gh`. It stops when it is, or when that cannot be told.
 - A push also carries the earlier commits of that repository that were never pushed, another project's included. It names them first. It commits only this project's folder.
 - When you answer "always" for task files, it edits `AGENTS.md` to say so.
+- It keeps the review limit a task started with when the task's own changes raise it, unless you asked for it. That is the cockpit's behaviour, not something the relay enforces: the relay follows the `AGENTS.md` it finds when a run starts.
 - Anyone who can change `AGENTS.md` can change what your cockpit does without asking. Review the `## Spartan tasks` section like code.
 
 ## Sensitive data
