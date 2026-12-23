@@ -15,7 +15,7 @@ running in terminal-multiplexer panes, so the human stops carrying prompts betwe
 
 Usage (inside a herdr pane, from the target repository):
   spartan-relay <spartan/tasks/NNNN-slug.md> [--producer <agent-or-pane>]
-                [--max-cycles 3] [--producer-timeout-min 60]
+                [--max-cycles <n>] [--producer-timeout-min 60]
                 [--review-timeout-min 30] [--no-pane-guard] [--dry-run]
   spartan-relay agent-name <task> <role>
                                 print the agent-session name for a task number and a
@@ -44,6 +44,9 @@ sends the prompt, waits, and carries a read-only reviewer's result back to the p
 that persists it. It never edits the task file, never decides a verdict, and stops at every
 ambiguity. Host, model and effort per role come from the ## Agent hosts table in AGENTS.md.
 
+Each phase may take as many reviews as the "Review cycles" line under ## Spartan tasks in
+AGENTS.md says, or 3 without that line. --max-cycles replaces that number for one run.
+
 Supported backend: herdr.`;
 
 function positiveInt(flag, value) {
@@ -56,7 +59,7 @@ export function parseArgs(argv) {
   const opts = {
     task: null,
     producer: null,
-    maxCycles: 3,
+    maxCycles: null, // not given: AGENTS.md or the default says it
     producerTimeoutMs: 60 * 60_000,
     reviewTimeoutMs: 30 * 60_000,
     dryRun: false,

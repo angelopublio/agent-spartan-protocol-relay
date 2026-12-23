@@ -1,11 +1,12 @@
 # Configure a project
 
-A project says two things about itself in the `AGENTS.md` at the top of its repository: which coding agent takes each role, in `## Agent hosts`, and where its tasks are and what the cockpit may do with them, in `## Spartan tasks`. One more thing stays on your machine: the folder that holds the tasks, when they are outside the repository.
+A project says two things about itself in the `AGENTS.md` at the top of its repository: which coding agent takes each role, in `## Agent hosts`, and where its tasks are, how many reviews a phase may take and what the cockpit may do with the tasks, in `## Spartan tasks`. One more thing stays on your machine: the folder that holds the tasks, when they are outside the repository.
 
 | What | Where | Who reads it |
 | --- | --- | --- |
 | Host, model and effort per role | `## Agent hosts` in `AGENTS.md` | The relay and the cockpit |
 | Where the tasks are: `Storage` | `## Spartan tasks` in `AGENTS.md` | The relay and the cockpit |
+| How many reviews each phase may take: `Review cycles` | `## Spartan tasks` in `AGENTS.md` | The relay and the cockpit |
 | What the cockpit may do without asking | `## Spartan tasks` in `AGENTS.md` | The cockpit only |
 | The folder of the tasks, when it is not the repository itself | `spartan.opsRoot`, in the repository's local Git configuration | The relay |
 
@@ -71,6 +72,7 @@ A personal project that keeps its tasks in another, private repository:
 ## Spartan tasks
 
 Storage: external
+Review cycles: 3
 
 | Action | Task files | Code |
 | --- | --- | --- |
@@ -86,6 +88,7 @@ A project that keeps its tasks with its code, and where the cockpit asks every t
 ## Spartan tasks
 
 Storage: repository
+Review cycles: 3
 
 | Action | Task files | Code |
 | --- | --- | --- |
@@ -102,7 +105,21 @@ The "Task files" column is not used there, because the task file goes in the cod
 - `external`: the tasks are in another repository. Each person says in which folder, on their own machine, with [`spartan.opsRoot`](#spartanopsroot).
 - `repository`: the tasks are in `spartan/tasks/` of this repository.
 
-Any other value, an empty one, or a second `Storage` line stops the relay. Without a `Storage` line, the relay follows the setting alone. `Storage` is the only thing in this section that the relay reads.
+Any other value, an empty one, or a second `Storage` line stops the relay. Without a `Storage` line, the relay follows the setting alone. `Storage` and `Review cycles` are the only things in this section that the relay reads.
+
+### `Review cycles`
+
+How many reviews each phase may take. It is one number for both: with 3, the plan phase has up to 3 reviews and the implementation phase has up to 3 of its own. When the last one still asks for changes, the phase's [arbiter](#the-agent-hosts-table) rules once, or, without one, the run stops and you decide.
+
+- **Without the line, the limit is 3.** A line under another name, such as `Review cycle: 5`, is not this line.
+- **`--max-cycles <n>` replaces the number for one run.** Each run prints the limit it uses and where it comes from, such as `review limit: 3 per phase (AGENTS.md)`. The origin is `AGENTS.md`, `--max-cycles` or `default`. `spartan-relay doctor` shows it too.
+- **The value is a whole number, 1 or more, in digits only.** `0`, `2.5`, `03`, `three`, `3 reviews`, an empty value or a second line stops the run before any agent opens, also with `--max-cycles`.
+- **A run reads the line once, when it starts.** An edit takes effect in the next run.
+- **Lowering it to the number of reviews already captured, or below,** stops the run for you before another review, also with an arbiter bound, and keeps the record. An arbiter whose turn has already come still rules, because that is not another review.
+- **A review that returns `BLOCKED` does not spend the limit,** so there can be more review sessions than the limit.
+- **The cockpit never raises it by itself.** A higher number that the running task itself added does not count, unless you asked for it. A lower one counts at once.
+
+Keep the number in this line only. The relay does not read a number written in prose elsewhere in `AGENTS.md`, and the cockpit asks you which one to use when the two differ.
 
 ### The table
 
@@ -179,7 +196,7 @@ A stop never moves or deletes a task file. If you change where the tasks are, mo
 | --- | --- |
 | Hosts, models and efforts | The folder of the tasks, `spartan.opsRoot` |
 | The `Client context` alias | Which account the alias opens, and its sign-in |
-| `Storage` and the table | |
+| `Storage`, `Review cycles` and the table | |
 
 Git does not send its local configuration, so the folder reaches neither a clone nor a downloaded archive. With `Storage: repository`, the task files are in the repository, and its readers can read them.
 

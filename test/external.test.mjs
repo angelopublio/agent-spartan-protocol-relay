@@ -30,9 +30,9 @@ const answer = (verdict) => `The review.\nOne.\nTwo.\nThree.\nFour.\nSPARTAN-VER
 const DIALOG = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
 
 // A task file whose outstanding handoff is `next`, or none.
-function taskText({ handoff = "HX-001", next = REVIEW, role = "reviewer", host = "Claude Code", status = "active", number = "0042" } = {}) {
+function taskText({ handoff = "HX-001", next = REVIEW, role = "reviewer", host = "Claude Code", status = "active", number = "0042", type = "implementation" } = {}) {
   const permission = ["reviewer", "arbiter"].includes(role) ? "read-only" : "writable";
-  const head = `---\nstatus: ${status}\ntask_type: implementation\ncurrent_role: implementer\nnext_role: ${next === "none" ? "none" : role}\nhandoff_id: ${handoff}\nnext_handoff_id: ${next}\n---\n\n# Task\n\n## Next Handoff\n`;
+  const head = `---\nstatus: ${status}\ntask_type: ${type}\ncurrent_role: implementer\nnext_role: ${next === "none" ? "none" : role}\nhandoff_id: ${handoff}\nnext_handoff_id: ${next}\n---\n\n# Task\n\n## Next Handoff\n`;
   if (next === "none") return `${head}\nNone.\n`;
   return `${head}\n\`\`\`text\nRecommended execution (human decides):\n- Host: ${host}\n- Role: ${role}\n- Handoff: ${next}\n- Permission: ${permission}\n\`\`\`\n\n\`\`\`text\nOpen \`spartan/tasks/${number}-x.md\` (handoff ${next}).\n\nAct as ${role}. Do the round.\n\`\`\`\n`;
 }
@@ -801,6 +801,100 @@ scenario("Grok reviews from the checkout, read-only and with no folder argument,
   assert.ok(prompts[1].startsWith(`agent prompt ${session(w).name} `), prompts[1]);
   assert.match(prompts[1], new RegExp(`output is in \`\\.spartan-relay/0042/${COUNTED}\``));
   assert.equal(git(w.code, "status", "--porcelain", "--ignored"), "");
+});
+
+// Adds a `## Spartan tasks` section with one line to the checkout's own AGENTS.md.
+function limitLine(w, line) {
+  fs.appendFileSync(path.join(w.code, "AGENTS.md"), `\n## Spartan tasks\n\n${line}\n`);
+}
+const PHASES = [["plan", "planning"], ["implementation", "implementation"]];
+
+scenario("a dry run uses the line's limit, the option's or the default in both phases, and says which", async (make) => {
+  for (const [line, args, limit, origin] of [
+    ["Review cycles: 5", [], 5, "AGENTS.md"],
+    ["Review cycles: 5", ["--max-cycles", "3"], 3, "--max-cycles"],
+    ["Storage: external", [], 3, "default"],
+  ]) {
+    const w = make();
+    limitLine(w, line);
+    for (const [phase, type] of PHASES) {
+      fs.writeFileSync(w.task, taskText({ type }));
+      const res = await relay(w, { args: ["--dry-run", ...args] });
+      assert.equal(res.status, 0, res.out);
+      assert.ok(res.out.includes(` review limit: ${limit} per phase (${origin})\n`), res.out);
+      assert.ok(res.out.includes(` ${phase} phase: review 1 of ${limit}; captured so far: none\n`), res.out);
+    }
+  }
+});
+
+scenario("a run stops at the limit the line gives, in both phases, and at the option's", async (make) => {
+  const cases = [...PHASES.map(([phase, type]) => [phase, type, "Review cycles: 2", [], 2, "AGENTS.md"]), ["implementation", "implementation", "Review cycles: 5", ["--max-cycles", "2"], 2, "--max-cycles"]];
+  for (const [phase, type, line, args, limit, origin] of cases) {
+    const w = make({ task: { handoff: "HX-003", next: "HX-004", type } });
+    limitLine(w, line);
+    keep(w, `HX-002-${phase}-review.txt`);
+    const res = await relay(w, { args, output: answer("CHANGES_REQUESTED"), prompts: [":", becomes(w, { handoff: "HX-004", next: "HX-006", type })] });
+    assert.ok(res.out.includes(` review limit: ${limit} per phase (${origin})\n`), res.out);
+    assert.ok(res.out.includes(` ${phase} phase: review 2 of ${limit}; captured so far: HX-002\n`), res.out);
+    assertStop(res, new RegExp(`${phase} review limit \\(${limit}\\) reached: HX-002, HX-004 `));
+    assert.equal(res.calls.match(/^agent start /gm).length, 1); // one more review, and no other
+    assert.equal(lockText(w), null);
+  }
+});
+
+scenario("the last review the line allows leads to the bound arbiter", async (make) => {
+  const w = make({ task: { handoff: "HX-003", next: "HX-004" } });
+  bindGrok(w, "arbiter.implementation");
+  limitLine(w, "Review cycles: 2");
+  keep(w, COUNTED);
+  const res = await relay(w, {
+    output: answer("CHANGES_REQUESTED"),
+    prompts: [":", becomes(w, { handoff: "HX-004", next: "HX-005", role: "arbiter", host: "Grok" }), ":", becomes(w, { handoff: "HX-005", next: "none", status: "completed" })],
+  });
+  assert.equal(res.status, 0, res.out);
+  assert.match(res.calls, /This was review 2 of 2 for the implementation phase and it did not approve\./);
+  assert.match(res.calls, /^agent start sp-\w+-0042-arbiter --kind grok /m);
+  assert.deepEqual(captureNames(w), [COUNTED, "HX-004-implementation-review.txt", "HX-005-implementation-arbitration.txt"]);
+});
+
+scenario("a limit lowered to the captured reviews, or below them, stops the run before another one, also with an arbiter bound", async (make) => {
+  for (const [limit, arbiter] of [[2, false], [2, true], [3, false], [3, true]]) {
+    const w = make({ task: { handoff: "HX-007", next: "HX-008" } });
+    if (arbiter) bindGrok(w, "arbiter.implementation");
+    limitLine(w, `Review cycles: ${limit}`);
+    const names = ["HX-002", "HX-004", "HX-006"].map((id) => `${id}-implementation-review.txt`);
+    for (const name of names) keep(w, name, `${name}\n${answer("CHANGES_REQUESTED")}`);
+    const res = await relay(w);
+    assertRefused(res, new RegExp(`implementation review limit \\(${limit}\\) reached: HX-002, HX-004, HX-006 are captured`));
+    assert.deepEqual(captureNames(w), names);
+    for (const name of names) assert.equal(fs.readFileSync(path.join(w.captures, name), "utf8"), `${name}\n${answer("CHANGES_REQUESTED")}`);
+    assert.equal(lockText(w), null);
+  }
+});
+
+scenario("an arbiter whose turn has come still rules when the limit is lowered below the captured reviews", async (make) => {
+  const w = make({ task: { handoff: "HX-004", next: "HX-005", role: "arbiter", host: "Grok" } });
+  bindGrok(w, "arbiter.implementation");
+  limitLine(w, "Review cycles: 1");
+  const names = ["HX-002", "HX-004"].map((id) => `${id}-implementation-review.txt`);
+  for (const name of names) keep(w, name);
+  const res = await relay(w, { prompts: [":", becomes(w, { handoff: "HX-005", next: "none", status: "completed" })] });
+  assert.equal(res.status, 0, res.out);
+  assert.ok(res.out.includes(" review limit: 1 per phase (AGENTS.md)\n"), res.out);
+  assert.deepEqual(captureNames(w), [...names, "HX-005-implementation-arbitration.txt"]);
+});
+
+scenario("a review limit that is not valid stops a run and a dry run before the multiplexer is asked", async (make) => {
+  for (const line of ["Review cycles: three", "Review cycles: 3\nReview cycles: 3"]) {
+    const w = make();
+    limitLine(w, line);
+    for (const args of [[], ["--dry-run"], ["--max-cycles", "2"], ["--dry-run", "--max-cycles", "2"]]) {
+      const res = await relay(w, { args });
+      assertRefused(res, /AGENTS\.md says "Review cycles: .*Write one line such as "Review cycles: 3"/);
+      assert.equal(res.calls, "");
+      assert.equal(lockText(w), null);
+    }
+  }
 });
 
 scenario("Grok's reviewer is read-only with nothing configured, and the repository's hosts.json replaces its flags", async (make) => {

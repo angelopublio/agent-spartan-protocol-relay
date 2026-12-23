@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Stop } from "./errors.mjs";
 import { stopIfSignalled } from "./interrupt.mjs";
+import { quoted, sectionValues } from "./tasks-section.mjs";
 
 export const OPS_SETTING = "spartan.opsRoot";
 const SET_COMMAND = `git config --local ${OPS_SETTING} <absolute path>`;
@@ -65,37 +66,15 @@ export function codeRoot(cwd) {
   }
 }
 
-// Every `Storage` line of the `## Spartan tasks` section, as the value it gives. A line that
-// begins with the word and gives no value after a colon counts as well, with the text it has:
-// read as absent, it could send a task to the checkout that was meant to stay out of it.
-function storageValues(text) {
-  const values = [];
-  let inside = false;
-  for (const line of text.split(/\r\n|\r|\n/)) {
-    if (/^ {0,3}##?\s/.test(line)) {
-      inside = /^ {0,3}##\s+Spartan tasks[\s#]*$/i.test(line);
-      continue;
-    }
-    if (!inside) continue;
-    const plain = line.replace(/[*_`]/g, "").replace(/^\s*(?:[-+]\s)?\s*/, "").trim();
-    const found = plain.match(/^storage(?=[\s:=|]|$)\s*(:?)\s*(.*)$/i);
-    if (found) values.push({ value: found[1] ? found[2] : "", text: plain });
-  }
-  return values;
-}
-
 // What AGENTS.md at the top of a checkout says about where its tasks are: "external",
 // "repository", or null when it says nothing.
 function readStorage(code) {
-  const file = path.join(code, "AGENTS.md");
-  if (!fs.existsSync(file)) return null;
-  const values = storageValues(fs.readFileSync(file, "utf8"));
+  const values = sectionValues(code, "Storage");
   if (!values.length) return null;
   const value = values[0].value.toLowerCase();
   if (values.length === 1 && ["external", "repository"].includes(value)) return value;
-  const says = values.map((v) => `"${v.text}"`).join(" and ");
   throw new Stop(
-    `AGENTS.md says ${says} under ## Spartan tasks, and it needs one line with one of two values. For tasks in another repository, write "Storage: external" and set the folder with: ${SET_COMMAND}. For tasks in this repository's own spartan/tasks/, write "Storage: repository" and leave ${OPS_SETTING} not set; ${UNSET_COMMAND} removes it. For tasks in another folder of this repository, such as a subfolder or another worktree, write no Storage line and set that folder with the first command`,
+    `AGENTS.md says ${quoted(values)} under ## Spartan tasks, and it needs one line with one of two values. For tasks in another repository, write "Storage: external" and set the folder with: ${SET_COMMAND}. For tasks in this repository's own spartan/tasks/, write "Storage: repository" and leave ${OPS_SETTING} not set; ${UNSET_COMMAND} removes it. For tasks in another folder of this repository, such as a subfolder or another worktree, write no Storage line and set that folder with the first command`,
   );
 }
 

@@ -45,9 +45,10 @@ Read [Configure a project](configure-a-project.md) and follow "Set up a reposito
 
 1. **Where do the tasks go?** In this repository (`Storage: repository`), or in another one, usually private (`Storage: external`). For another one, ask for the folder that will hold this project's `spartan/`, and set it with `git config --local spartan.opsRoot <absolute path>`. Never write that folder in `AGENTS.md`.
 2. **Which host, model and effort does each role use**, and which alias goes in `Client context`? The alias is visible to anyone who can read the repository.
-3. **What may the cockpit do?** Propose `ask` for every action. Say that `always` exists, and what it means, but never choose it for them.
+3. **How many reviews may each phase take?** Propose 3, which is also the limit without the line. Write their number as `Review cycles: <number>` in `## Spartan tasks`, and nowhere else.
+4. **What may the cockpit do?** Propose `ask` for every action. Say that `always` exists, and what it means, but never choose it for them.
 
-Then add `.spartan-relay/` to `.gitignore`, add `## Agent hosts` and `## Spartan tasks` to `AGENTS.md` with their answers, state the relay's authority in their words, and run `spartan-relay doctor` in the repository. Show them the changes and commit only if they ask you to.
+Then add `.spartan-relay/` to `.gitignore`, add `## Agent hosts` and `## Spartan tasks` to `AGENTS.md` with their answers, state the relay's authority in their words, without the number of reviews, and run `spartan-relay doctor` in the repository. Show them the changes and commit only if they ask you to.
 
 ## 5. Tell your user how to start
 
