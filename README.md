@@ -343,7 +343,7 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 | Claude Code | `claude` | `/spartan` | `--permission-mode acceptEdits` | `--permission-mode dontAsk`, only `Read`, `Grep`, `Glob` and read-only `git` allowed, editing and web tools disallowed |
 | Codex | `codex` | `$spartan` | `--sandbox workspace-write --ask-for-approval on-request` | `--sandbox read-only --ask-for-approval never` |
 | Cursor | `cursor` | `/spartan` | `--sandbox enabled` | `--mode plan --sandbox enabled` |
-| Grok | `grok` | `/spartan` | none | `--sandbox strict` |
+| Grok | `grok` | `/spartan` | none | `--sandbox read-only` |
 
 Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/.spartan-relay/hosts.json` (that repository only; it wins) to change launch flags or the invocation token. See `examples/hosts.example.json`. Each field you set replaces that host's default field, so a reviewer override must keep its read-only flags. Model and effort belong in `AGENTS.md`. Credentials belong nowhere in these files.
 

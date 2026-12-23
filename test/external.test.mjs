@@ -729,6 +729,22 @@ scenario("a host that cannot reach the other folder is refused by name", async (
   assert.doesNotMatch(res.calls, /--add-dir/);
 });
 
+const launchOf = (res) => res.calls.match(/^agent start .*$/m)?.[0] || "";
+
+scenario("Grok's reviewer is read-only with nothing configured, and the repository's hosts.json replaces its flags", async (make) => {
+  for (const [override, flags] of [[null, "--sandbox read-only"], [["--sandbox", "custom"], "--sandbox custom"]]) {
+    const w = make({ external: false, task: { host: "Grok" } });
+    if (override) {
+      fs.mkdirSync(path.join(w.code, ".spartan-relay"), { recursive: true });
+      fs.writeFileSync(path.join(w.code, ".spartan-relay", "hosts.json"), JSON.stringify({ Grok: { reviewer: override } }));
+    }
+    const res = await relay(w, { prompts: [":", becomes(w, DONE)] });
+    assert.equal(res.status, 0, res.out);
+    assert.match(launchOf(res), / --kind grok /);
+    assert.equal(launchOf(res).split(" -- ")[1], flags);
+  }
+});
+
 scenario("the herdr action runs the task it finds in the operational root", async (make) => {
   const act = (w) => {
     script(w);

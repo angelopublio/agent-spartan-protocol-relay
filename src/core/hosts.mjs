@@ -37,7 +37,7 @@ export const DEFAULT_HOSTS = {
     token: "/spartan",
     aliases: ["Grok Build"],
     producer: [],
-    reviewer: ["--sandbox", "strict"],
+    reviewer: ["--sandbox", "read-only"],
     env: {},
   },
 };
