@@ -6,7 +6,6 @@
 ### Features
 
 * **doctor:** show which folders a bound host does not trust yet ([76d7dbd](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/76d7dbdbebae8f1c77f2187164afe0dcd5ac7a07))
-* keep tasks in a separate operational root ([fd92005](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/fd92005e6a506ec3356519c9373aaa2f21d67031))
 * keep tasks in a separate operational root ([ce8bcc5](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/ce8bcc5353fe903cca8a415c16953c245797652b))
 
 

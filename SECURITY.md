@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Agent Spartan Protocol Relay is experimental, currently version 0.1.0. There is no long-term support commitment yet. Report issues against the current default branch and include the affected commit or version.
+Agent Spartan Protocol Relay is experimental. There is no long-term support commitment yet. Report issues against the current default branch and include the affected commit or version.
 
 ## Reporting a vulnerability
 
