@@ -62,6 +62,7 @@ function fixture() {
 
 const OPTS = (task) => ({
   task,
+  cwd: path.dirname(task),
   producer: null,
   maxCycles: 3,
   producerTimeoutMs: 60_000,

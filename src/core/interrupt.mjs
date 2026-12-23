@@ -55,20 +55,32 @@ export function stopIfSignalled(error) {
   if (signal) throw error instanceof StoppedBySignal ? error : new StoppedBySignal(signal);
 }
 
+// What a rerun meets after a round that did not come back, in the words a stop line and a
+// defect line share. `capture` is a verdict already on disk that counts for its handoff; a
+// caller leaves it out when the capture does not count, because then a rerun repeats the round.
+// `lock` is a run lock that stays behind.
+export function rerunNotes({ capture = null, lock = null } = {}) {
+  const notes = [];
+  if (capture) notes.push(`The verdict is already captured in ${capture}, so the next run stops there until the producer records it in the task file or you rename that capture to run the round again.`);
+  if (lock) notes.push(`The run lock ${lock} stays in place, and the next run checks the agent it names before it sends anything.`);
+  return notes.map((n) => ` ${n}`).join("");
+}
+
 // The four things that make a stop readable, because the confusion this answers is a human
 // reading a pane and not knowing what died: that the relay stopped and not the agent, which
 // handoff is still outstanding, where the dispatched agent is still working, and that the same
 // command picks the task up again. `dispatch` is null between rounds, when there is no agent
-// to name and nothing of the run to lose.
+// to name and nothing of the run to lose. A record without a handoff is also between rounds,
+// and says what the finished round left behind.
 export function stopMessage(signal, dispatch) {
-  if (!dispatch) {
-    return `stopped by ${signal}: the relay stopped between rounds, so no agent was signalled. Run the same command again to resume from the task file.`;
+  if (!dispatch?.id) {
+    return `stopped by ${signal}: the relay stopped between rounds, so no agent was signalled. Run the same command again to resume from the task file.${rerunNotes(dispatch || {})}`;
   }
   const { id, doing, name, pane, rel } = dispatch;
   return (
     `stopped by ${signal}: the relay stopped, not the agent. ${id} is still the outstanding handoff — ` +
     `${name} is running ${doing} in pane ${pane} and was not signalled. ` +
-    `Run the same command again to resume ${rel} from the task file.`
+    `Run the same command again to resume ${rel} from the task file.${rerunNotes(dispatch)}`
   );
 }
 

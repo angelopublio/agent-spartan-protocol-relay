@@ -11,7 +11,7 @@ Supported backend: [herdr](https://herdr.dev).
 | Path | What it is |
 | --- | --- |
 | `bin/spartan-relay.mjs` | The `spartan-relay` command. |
-| `src/core/` | Protocol logic: task envelopes, `AGENTS.md` bindings, agent-session names, review cycles, arbitration, persistence prompts. |
+| `src/core/` | Protocol logic: task envelopes, `AGENTS.md` bindings, the code and operational roots, the run lock, agent-session names, review cycles, arbitration, persistence prompts. |
 | `src/adapters/herdr/` | Every herdr call: panes, agents, prompts, waits, output. |
 | `adapters/herdr/` | The herdr plugin: actions to open a repository's workspace, run the relay, open a cockpit pane, and install the Cursor detection fix. |
 | `skills/spartan-relay-cockpit/` | An agent skill for the cockpit: the assistant session that conducts tasks with the relay and calls you only for decisions. |
@@ -30,7 +30,7 @@ npx github:angelopublio/agent-spartan-protocol-relay setup
 
 Or ask your coding agent: *"Install agent-spartan-protocol-relay following https://github.com/angelopublio/agent-spartan-protocol-relay/blob/main/docs/agent-install.md"*
 
-`setup` checks the prerequisites and installs what is missing, asking before each step: the `spartan-relay` command, the [Agent Spartan Protocol](https://github.com/angelopublio/agent-spartan-protocol) skill, the herdr plugin, the cockpit skill, and, if you use Cursor, its detection fix. It never replaces something already installed. It ends with `spartan-relay doctor`, which you can run any time to see what is ready and what is missing. For each skill, doctor checks that the files `SKILL.md` references by a relative path are beside it, and it reports a second installation of the same skill under that host's skill folder, including one nested below the folder, and which copy is incomplete.
+`setup` checks the prerequisites and installs what is missing, asking before each step: the `spartan-relay` command, the [Agent Spartan Protocol](https://github.com/angelopublio/agent-spartan-protocol) skill, the herdr plugin, the cockpit skill, and, if you use Cursor, its detection fix. It never replaces something already installed. It ends with `spartan-relay doctor`, which you can run any time to see what is ready and what is missing. For each skill, doctor checks that the files `SKILL.md` references by a relative path are beside it, and it reports a second installation of the same skill under that host's skill folder, including one nested below the folder, and which copy is incomplete. Inside a repository it also shows which bound hosts do not [trust its folders](#trust-the-folders-beforehand) yet.
 
 ### Manual installation
 
@@ -48,7 +48,7 @@ If different repositories sign in with different accounts, see the optional [acc
 
 ## Set up a repository
 
-1. Add `.spartan-relay/` to `.gitignore`. Review captures and the optional repository-local `hosts.json` live there.
+1. Add `.spartan-relay/` to `.gitignore`. Review captures and the optional repository-local `hosts.json` live there. To keep tasks and captures out of this repository altogether, see [Keep the tasks in another folder](#keep-the-tasks-in-another-folder).
 
 2. Add an `## Agent hosts` table to `AGENTS.md`. The relay reads the host, model and effort for each role from it.
 
@@ -73,6 +73,37 @@ If different repositories sign in with different accounts, see the optional [acc
    A role without a row follows the handoff's `- Host:` line and the CLI's default model. When the table and the handoff name different hosts, the table wins and the relay says so.
 
 3. Grant the relay its authority in `AGENTS.md`, in your own words: which runs a human starts, how many review cycles a phase may take, that reviews run in fresh read-only sessions, and that commit, push and merge stay with the human.
+
+4. Run `spartan-relay doctor` in the repository, and settle the folders a bound host does not trust yet. See the next section.
+
+### Trust the folders beforehand
+
+Claude Code, Grok and Codex ask whether you trust a folder the first time they open in it. Trust lets that folder's hooks, plugins and instructions run, so the answer is yours, once per host and folder. The relay never gives it: it passes no trust flag, presses no key, and writes no host's trust file. Settle it before the first run by starting each bound host once in the folder and answering there.
+
+`spartan-relay doctor` has one row per bound host and folder: the checkout for Claude Code, Grok and Codex, and also the [operational root](#keep-the-tasks-in-another-folder) for Claude Code when it is another folder.
+
+| Row | Meaning |
+| --- | --- |
+| `✔ … trusts …` | The host has recorded your trust. |
+| `✖ … does not trust … yet` | It has not. The row gives the command to run, and counts as an item that needs attention. |
+| `• Could not check whether …` | The host's file is missing, unreadable or in a form the relay does not know. It does not count. |
+
+Each row names the file it looked at:
+
+| Host | File | What counts |
+| --- | --- | --- |
+| Claude Code | `.claude.json` in `CLAUDE_CONFIG_DIR`, or in your home folder | The repository's main checkout, also for its linked worktrees. |
+| Grok | `trusted_folders.toml` in `GROK_HOME`, or in `~/.grok` | The checkout itself. |
+| Codex | `config.toml` in `CODEX_HOME`, or in `~/.codex` | The checkout itself. |
+
+- A repository nested inside a trusted one is not covered by it.
+- In a linked worktree without an entry of its own, Grok and Codex rows say `Could not check` when the main checkout is trusted, because it is not known whether that covers the worktree.
+- With the [account wrappers](examples/agent-profiles/README.md) and no configuration variable set, the wrapper chooses the folder when the host starts. The Claude Code and Codex rows then say `Could not check` and name the wrapper.
+- Answer Grok's question in a Grok started without a sandbox. Under a read-only sandbox, which is how the relay starts it as a reviewer, Grok cannot save the answer and asks again in every new session. If it opens without asking, nothing is needed there, even while the row stays.
+
+These files are not documented by their hosts, so a run does not rely on this check. It reads the screen of every session it opens; see [Questions a host asks while it opens](#questions-a-host-asks-while-it-opens).
+
+### Model and effort
 
 Model and effort become each CLI's own flags:
 
@@ -101,7 +132,7 @@ Effort `none` sends no effort argument.
    ```
 
    Take the name from that command rather than writing it out; see [Agent names](#agent-names).
-3. In the `relay` pane, from the repository root:
+3. In the `relay` pane, from the repository. The run works in the checkout it is started in, so an absolute task path from somewhere else is not enough:
 
    ```sh
    spartan-relay spartan/tasks/NNNN-slug.md --dry-run   # first time: prints the next round
@@ -119,7 +150,8 @@ The relay then works on its own:
 - A writable round reuses the producer only for the same host, role and model; otherwise the relay opens a new session.
 - A phase may take up to three review cycles (`--max-cycles`). When the last one still asks for changes and `AGENTS.md` binds an arbiter for the phase, the arbiter rules once in a fresh read-only session: `APPROVED` advances the phase, `CHANGES_REQUESTED` names one change the producer applies without another review, `BLOCKED` stops for you and does not spend a cycle. Without an arbiter, the run stops at the limit.
 - Both the cycle count and the record of an arbitrated phase are read from the captures on disk, not kept in the relay's memory, so a relay you restart mid-phase resumes the budget it had spent instead of granting it again, and a phase already arbitrated is never reviewed or arbitrated a second time. Each round reports where it stands: `plan phase: review 2 of 3; captured so far: HX-004`.
-- When an agent stops for an approval or a question, herdr notifies you. Answer in that pane and the relay continues.
+- When an agent stops for an approval or a question, herdr notifies you. Answer in that pane and the relay continues. That includes a question a new session asks while it opens, such as whether you trust the folder.
+- A session the relay opens gets its prompt about ten seconds after it is ready, because a host can draw such a question a moment late.
 
 When the task completes, review the diff and commit it yourself.
 
@@ -127,9 +159,72 @@ When the task completes, review the diff and commit it yourself.
 
 The `spartan-relay-cockpit` skill turns an agent session in the `cockpit` pane into your assistant for the whole task: it starts the planner, runs and watches the relay, verifies what the agents deliver, and calls you only for a blocked task, a step only you can take, or a decision. Ask it, for example: *"use spartan-relay-cockpit to take task 0005 to completion"*. One cockpit serves one workspace and one account context.
 
+## Keep the tasks in another folder
+
+A repository can keep its task files and review captures somewhere else, for example one private repository with a folder per project. Two roots are then in play:
+
+- The **code root** is the checkout you run the command in. The agents work there, and `AGENTS.md`, `hosts.json` and the agent names come from it.
+- The **operational root** is the folder that holds `spartan/` and `.spartan-relay/NNNN/`, with the same relative paths as always. The task, its captures and the review count come from it.
+
+Set it in the code repository, and check it:
+
+```sh
+git config --local spartan.opsRoot /path/to/private-repo/project-a
+spartan-relay ops-root        # prints the operational root
+spartan-relay "$(spartan-relay ops-root)/spartan/tasks/NNNN-slug.md"
+```
+
+The folder has to exist inside a Git repository; it does not have to be that repository's top level. `ops-root` prints the configured folder, or the checkout itself when nothing is configured and it has `spartan/tasks/`. Otherwise it prints why on stderr and exits 2. A run follows the same rules, and a setting that is not valid stops it: the relay never falls back to the checkout.
+
+- **Configure every repository that runs those tasks**, including the one that holds them if you ever start a run there. The setting is local to a repository, and the [run lock](#the-run-lock) applies only where it is set.
+- **A task in a subfolder needs the setting too.** If a task sits under a subfolder's own `spartan/tasks/`, set `spartan.opsRoot` to that subfolder, even though it is in the same repository. Without it the run stops, because the task is not under the checkout's own `spartan/tasks/`.
+- **Linked worktrees inherit the setting.** Start the run inside the worktree and its agents work there. A git-ignored `.spartan-relay/hosts.json` is not inherited: it belongs to one checkout, so copy it or use `~/.config/spartan-relay/hosts.json`.
+- **Captures must be git-ignored only where they would lie inside the code root.** Elsewhere, version them or ignore them as you prefer. The relay never commits or pushes the operational repository.
+
+When the two roots differ, these hosts are supported, and any other host or role stops the run by name:
+
+| Host | Producer | Reviewer or arbiter |
+| --- | --- | --- |
+| Claude Code | yes, started with `--add-dir <operational root>` | yes, started with `--add-dir <operational root>` |
+| Codex | no | yes, needs no extra flag |
+| Cursor, Grok | no | no |
+
+Each prompt also gains one line saying that paths under `spartan/` and `.spartan-relay/` are relative to the operational root. A session the relay adopts must report a working directory whose Git top level is the code root; one in another checkout, in a repository nested inside this one, or with no reported directory stops the run. The relay cannot see which folders that session was given, so start your planner with the flag yourself:
+
+```sh
+claude --add-dir "$(spartan-relay ops-root)"
+```
+
+As observed with Claude Code 2.1.356, a session started with `--add-dir` for a folder it does not trust asks a second question, `Adding a new directory:`, after the one about the checkout:
+
+- **"Your answer holds for this session"** means that the question returns in every new session, so in every review. Start `claude` once in the operational root and trust the folder there, and later sessions do not ask. That trust covers the whole repository, not only one project's folder.
+- **`No, start without it`** does not end the session. It leaves the session without the task folder, and the relay cannot tell which answer you gave: the run goes on, and the round then stops at a permission prompt or cannot read the task.
+
+**Not yet suitable for confidential client work.** A read-only reviewer cannot write, but it can read files outside the project, including other projects' folders in the same private repository. The relay does not limit that.
+
+### The run lock
+
+With `spartan.opsRoot` set, one task has one run at a time, across every checkout and worktree. The lock is also taken when the setting names the checkout itself. It is a small file in the operational repository's Git directory, under `spartan-relay/locks/`, so it is never versioned. With nothing configured there is no lock.
+
+The lock needs a file system with hard links, and ExFAT and FAT disks have none. There the run stops before any agent opens and says so. Keep the repository that holds the operational root on a disk that has them. `spartan-relay doctor` adds a `✖` row when it recognises such a disk from the output of `mount`.
+
+A run removes its lock when it ends with no round out. If it ends while an agent may still be working, by a signal or an error, the lock stays and names the handoff, the agent and the pane, because a relay that died does not prove that its agent stopped. The next run decides from it:
+
+| What the next run finds | What it does |
+| --- | --- |
+| The lock belongs to another checkout, or its process is still running | Stops and names the checkout. |
+| The process is gone and no round was out | Takes the lock over. |
+| The agent is working, blocked or unknown, or herdr cannot answer | Stops and names the agent and its pane. |
+| The agent is gone, or stayed idle for 10 seconds, and its writable round advanced the task | Takes over and continues. |
+| The same, but that round's handoff is still outstanding | Stops: the work may be half done. Read the pane and the diff. |
+| The same, after a read-only round with no captured verdict | Takes over and repeats the round, without spending another review. |
+| The same, but the task moved past a read-only round | Stops: a read-only round must not advance a task. |
+
+To clear a lock by hand, make sure no relay and no agent is still working on the task, then delete the file the message names. That is your confirmation that the round may be sent again.
+
 ## Agent names
 
-Every session the relay starts or adopts is named `sp-<repository>-<task>-<role>`. The roles are `owner`, the session you or a cockpit starts for the task and the relay adopts; `producer`, a writable session the relay starts itself; and `reviewer` and `arbiter`, its read-only sessions. `spartan-relay agent-name <task> <role>` prints that one name, taking either a task number or a task file path and resolving the repository the way a run does:
+Every session the relay starts or adopts is named `sp-<repository>-<task>-<role>`. The roles are `owner`, the session you or a cockpit starts for the task and the relay adopts; `producer`, a writable session the relay starts itself; and `reviewer` and `arbiter`, its read-only sessions. `spartan-relay agent-name <task> <role>` prints that one name, taking either a task number or a task file path and resolving the repository the way a run does, from the current directory:
 
 ```sh
 spartan-relay agent-name 0008 owner   # sp-9kq2-0008-owner
@@ -169,23 +264,45 @@ A host can put a choice over its input box. Codex does it when a session nears i
 
 So the relay reads the pane before it types, and refuses it when the screen shows any of three things:
 
-- a choice drawn over the input box: numbered options with a caret, a host hint for answering, or a question above them, plus Codex's usage-limit wording even when it is redrawn in another shape;
+- a choice drawn over the input box: numbered options with a caret, a host hint for answering, or a question above them; Codex's usage-limit wording even when it is redrawn in another shape; and the questions Claude Code and Grok ask about trusting a folder, whose options have no numbers;
 - a status line naming a model other than the one `AGENTS.md` binds for that round, compared so that a shortened display name still matches and a different variant — a `-mini`, a `-max` — does not. A session you started yourself is checked for dialogs but not for its model: it runs the model you chose, which no binding was asked about;
 - an input box that already holds unsent text, which a prompt typed now would be appended to.
 
-The same reading runs at two more points: before the Enter the relay presses for a prompt a host left unsent, which is the one keystroke that could answer a dialog by itself, and once the round is back, because a round typed into a choice can come back looking finished. Each refusal prints one `⏸` line, sends one notification, and stops with `✋`: nothing is typed, the task file is untouched, and the same command resumes once you have answered the pane.
+The same reading runs at two more points: before the Enter the relay presses for a prompt a host left unsent, which is the one keystroke that could answer a dialog by itself, and once the round is back, because a round typed into a choice can come back looking finished. Each refusal prints one `⏸` line, sends one notification, and stops with `✋`: nothing is typed, the task file is untouched, and the same command resumes once you have answered the pane. The exception is a refusal while the producer was to record a verdict: that verdict is already captured, so [the next run stops at it](#a-recorded-verdict-is-never-overwritten).
 
-Detection is per host, in `src/core/host-screen.mjs`, keyed by the same `kind` as the host table. Codex's dialog and model line are read; Claude Code and Cursor have entries of their own holding the shared numbered-choice and input-box shapes, which is where their own shapes go. An unrecognised screen reports nothing rather than guessing, so a host the relay cannot read costs a missed dialog, never a stopped run on a pane that was fine. Nothing read off a screen is kept or printed raw: addresses, handles and identifier-shaped strings are redacted before a line is quoted, and quotes are capped, so no account identifier reaches a log or a notification.
+Detection is per host, in `src/core/host-screen.mjs`, keyed by the same `kind` as the host table. Codex's dialog and model line are read, and so are the trust questions of Claude Code and Grok, on top of the numbered-choice and input-box shapes every host shares. Cursor's entry holds only those shared shapes. A trust question counts only when its own last lines are the last thing on the screen, so an agent that quotes one above its input box is not mistaken for it. An unrecognised screen reports nothing rather than guessing, so a host the relay cannot read costs a missed dialog, never a stopped run on a pane that was fine. Nothing read off a screen is kept or printed raw: addresses, handles and identifier-shaped strings are redacted before a line is quoted, and quotes are capped, so no account identifier reaches a log or a notification.
 
-`--no-pane-guard` turns the whole reading off for a run. It is the escape hatch for a pane the relay misreads — a transcript that ends in a numbered list can look like a choice — and every refusal that could be a misreading names it.
+`--no-pane-guard` turns the whole reading off for a run, including the one below. It is the escape hatch for a pane the relay misreads — a transcript that ends in a numbered list can look like a choice — and every refusal that could be a misreading names it. A run with it can type over a question.
+
+### Questions a host asks while it opens
+
+A host can ask a question before its first prompt, and herdr can report the session idle while that question fills the screen. So after opening a session the relay watches it, about once a second, until no question has been seen for ten seconds. Every new session takes that long to get its prompt.
+
+While a question is open, the relay types nothing and presses no key. It prints one `⏸` line, sends one notification that names the pane and the question, and waits with no time limit. Answer in that pane and the run goes on by itself; there is nothing to rerun. A second question after the first is waited for in the same way, with a notification of its own.
+
+- If you decline and the session ends, the run stops with `✋`. Nothing was sent and no run lock stays behind.
+- `C-c` in the relay pane stops the wait like any other.
+- The wait covers every choice the relay recognises, and any session herdr itself reports as blocked or not ready.
+- It covers sessions the relay opens. A session you started and the relay adopts is not waited for: a question open there stops the run before anything is typed.
+- A question drawn later than those ten seconds is still refused before typing, but as a stop you have to rerun. One drawn in the instant between the last reading and the prompt cannot be seen.
+- With `--no-pane-guard` the relay reads no screen. It then waits only when herdr answers that the session is not ready.
 
 ## When the relay stops
 
-The relay stops whenever a human decision is needed and leaves every pane open, so you can read what happened. Running the same command again continues from the task file.
+The relay stops whenever a human decision is needed and leaves every pane open, so you can read what happened. Running the same command again continues from the task file, unless a verdict was captured and not yet recorded, or a [run lock](#the-run-lock) says a round may still be out. Both stop the next run with a message that says what to do.
 
 Each end has its own first character and exit code, so a watcher can tell them apart without reading the message: `■` and 0 for a completed task, `✋` and 2 for a run that stopped on something you have to decide, `⏹` and 130 for a run you stopped yourself.
 
-`C-c` in the relay pane, or closing that pane, stops the relay and nothing else. It prints one `⏹` line that names the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. The agent is never signalled: its round keeps running and is often worth keeping, so let it finish before you touch its pane. The stop itself writes nothing, and the relay never writes the task artifact, so the same command resumes from the handoff that file still holds. A second `C-c` while that line is being printed ends the process at once.
+`C-c` in the relay pane, or closing that pane, stops the relay and nothing else. It prints one `⏹` line that names the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. The agent is never signalled: its round keeps running and is often worth keeping, so let it finish before you touch its pane. The relay never writes the task artifact, so the same command resumes from the handoff that file still holds. With `spartan.opsRoot` set, a round that was out leaves the run lock in place, and the next run checks that agent before it sends anything. If the stop came after a verdict was captured and before the producer recorded it, the `⏹` line names the capture, and the next run stops there. A second `C-c` while that line is being printed ends the process at once.
+
+### A recorded verdict is never overwritten
+
+Before every read-only round, with or without `spartan.opsRoot`, the relay looks for a capture that already counts for that handoff. If there is one, the run stops, keeps it and names it. This happens when a run ended between the capture and the producer recording it. Two ways on:
+
+- Have the producer record that verdict in the task file, then run the same command again.
+- Rename the capture, for example to `HX-NNN-set-aside.txt`, and run the same command again. The round then runs afresh in the same place of the budget.
+
+Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are not replaced either: a later one takes a number, such as `….blocked-on-host.2.txt`.
 
 | Message | What to do |
 | --- | --- |
@@ -195,18 +312,27 @@ Each end has its own first character and exit code, so a watcher can tell them a
 | `no SPARTAN-VERDICT line found` | Read the reviewer's pane. Rerun if it simply forgot the final line. |
 | `it returned … collapsed pane, not the … round's response` | The read lost the response the reviewer did produce. It is still on that pane: read it there, then rerun the same command. The round did not count, so the phase has the same budget it had. |
 | `returned BLOCKED` | The round did not review the work and did not count. The capture is the `.blocked-on-host.txt` file the message names. Clear the blocker, then continue the task. The phase still has the budget that round found. |
-| `the read-only reviewer changed the working tree` | Check `git status`, undo anything the reviewer wrote, then rerun. |
-| `still the outstanding handoff` / `did not adopt` | The producer finished without advancing the task, or is still working. Read its pane; rerun once it settles. |
+| `the read-only reviewer changed …` | The message names what changed: the working tree, the commit `HEAD` points to, the task file, or the task's captures. Check them, undo anything the reviewer wrote, then rerun. |
+| `still the outstanding handoff` | The producer finished without advancing the task, or is still working. Read its pane; rerun once it settles. |
+| `did not adopt` | The producer finished without recording the verdict. Read its pane and have it record the capture the message names, then rerun. |
+| `already has a captured verdict` | See [A recorded verdict is never overwritten](#a-recorded-verdict-is-never-overwritten). |
+| `spartan.opsRoot is …` / `has N values` / `is not set` / `is not directly under` | The operational root is not valid, or the task is not in its `spartan/tasks/`. The message says how to set it. See [Keep the tasks in another folder](#keep-the-tasks-in-another-folder). |
+| `is not supported while the tasks are kept outside the checkout` | Bind a supported host for that role, or keep the tasks in the checkout. |
+| `the producer session … works in …` / `reports no working directory` | The session belongs to another checkout. Start the producer in this one, or name another with `--producer`. |
+| `this task is locked by …` / `by a run that ended before the round was back` | See [The run lock](#the-run-lock). |
 | `review limit (3) reached` | The reviews keep asking for changes and no arbiter is bound. Read the findings and decide. |
 | `was not sent: … has a choice open` | The host drew a choice over its input box, so nothing was typed. Answer it in the pane the message names and rerun. If that pane holds no choice, the screen was misread: rerun with `--no-pane-guard`. |
 | `was not sent: … names model` | The session is on a model other than the round's binding. Put it back on the bound model, or change the binding, and rerun. |
 | `was not sent: … already holds unsent text` | Someone or something left text in that input box. Submit or clear it in the pane and rerun. |
 | `prompt went to … and that pane now has a choice open` / `whose status line now names model` | The round was sent and the pane has since shown a choice or changed model, so whether it ran, and on what, is unknown. Read the pane, answer the choice, and check the task file before rerunning. |
 | `still sitting unsent in the input box` | The round never started. Submit or clear the box and rerun. |
-| `never started working on the prompt` | Check the agent's pane. If it is idle, the invocation token is wrong for that host: set `token` in `hosts.json`. |
-| `did not finish within N min` | Look at the pane. Raise `--producer-timeout-min` or `--review-timeout-min` if the round was just long. |
+| `never started working on the prompt` | Read the agent's pane. A question may be open there, or the prompt may still be unsent: answer or submit it. Only if the pane is idle and shows neither, the invocation token may be wrong for that host: set `token` in `hosts.json`. |
+| `ended while it was opening` | The session ended after a question it asked, for example because you declined to trust the folder. Nothing was sent. To go on, start that host there once, trust the folder, and rerun. |
+| `could not tell whether … is still opening` | herdr stopped answering while a question was open. Nothing was sent. Read the pane and rerun. |
+| `its file system has no hard links` | The operational root is on a disk such as ExFAT or FAT. Move that repository to a disk with hard links. See [The run lock](#the-run-lock). |
+| `did not finish within N min` | Look at the pane. Raise `--producer-timeout-min` or `--review-timeout-min` if the round was just long. If the message names a capture or a run lock, the next run checks that first. |
 | `the outstanding handoff is a review … pass --producer` | More than one agent could be the producer. Name it with `--producer <agent-name-or-pane-id>`. |
-| `stopped by SIGINT` / `stopped by SIGTERM` | You stopped the relay. The agent it names keeps working; let its round finish, then rerun the same command. |
+| `stopped by SIGINT` / `stopped by SIGTERM` | You stopped the relay. The agent it names keeps working; let its round finish, then rerun the same command. If the line names a capture, have the producer record it first. |
 
 ## `hosts.json`
 
@@ -224,12 +350,13 @@ Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/
 ## Guarantees and limits
 
 - The relay never edits a task file, never decides a verdict, and stops at every ambiguity.
-- It never answers a host's dialog. A choice drawn over an input box is the human's to answer, not least because the one Codex draws near its usage limit decides which model the next round runs on.
-- Reviewers are read-only through each CLI's own flags plus a before-and-after fingerprint of the working tree; a change stops the run.
+- It never answers a host's dialog. A choice drawn over an input box is the human's to answer, not least because the one Codex draws near its usage limit decides which model the next round runs on, and a question about trusting a folder decides what may run on your machine.
+- Reviewers are read-only through each CLI's own flags plus a before-and-after comparison of the working tree, the commit `HEAD` points to, the task file and the task's captures; a change stops the run. What a reviewer may read is not limited.
+- A captured verdict is never overwritten, and a handoff that has one is not reviewed again until you say so.
 - The verdict is read from the reviewer's terminal output (`SPARTAN-VERDICT: …` on the last line), not forced through a schema.
 - Producer writes are not confined to a declared scope. Review the diff before you commit.
-- There is no event log. The task file and the panes are the record; review output is kept under `.spartan-relay/<NNNN>/`, one capture per read-only round, named after the handoff it consumed and the phase it belongs to.
-- Those captures are also what bounds the review loop, which has three consequences worth knowing. A review you ran by hand, outside the relay, leaves no capture and is not counted. Deleting `.spartan-relay/`, or continuing the task on another machine, returns the phase to zero reviews with no warning, because the folder is local and git-ignored. And a capture counts for its round whatever it says: the relay reads the verdict line and never judges the findings, so the cycle is spent on the verdict, not on whether you find the findings good. What the relay does check is that there is a response at all — a read that brought back nothing but a verdict is refused and counts for nothing — and that a `BLOCKED` verdict is not a review of the work. Both are kept under names the budget ignores (`….not-captured.txt` and `….blocked-on-host.txt`); the counter never opens them. It weighs names and volume, never substance. Removing or renaming a capture is how you correct that record, and every stop at the limit names the folder. Rename a `.blocked-on-host.txt` capture to the ordinary capture name when that round should count.
+- There is no event log. The task file and the panes are the record; review output is kept under `.spartan-relay/<NNNN>/` in the operational root, one capture per read-only round, named after the handoff it consumed and the phase it belongs to.
+- Those captures are also what bounds the review loop, which has three consequences worth knowing. A review you ran by hand, outside the relay, leaves no capture and is not counted. Deleting `.spartan-relay/`, or continuing the task on another machine, returns the phase to zero reviews with no warning, because the folder is normally local and git-ignored. And a capture counts for its round whatever it says: the relay reads the verdict line and never judges the findings, so the cycle is spent on the verdict, not on whether you find the findings good. What the relay does check is that there is a response at all — a read that brought back nothing but a verdict is refused and counts for nothing — and that a `BLOCKED` verdict is not a review of the work. Both are kept under names the budget ignores (`….not-captured.txt` and `….blocked-on-host.txt`); the counter never opens them. It weighs names and volume, never substance. Removing or renaming a capture is how you correct that record, and every stop at the limit names the folder. Rename a `.blocked-on-host.txt` capture to the ordinary capture name when that round should count.
 - A refused capture is contained, not recovered. herdr reads a host that draws on the alternate screen out of the host's own history rather than the pane's scrollback, and that recovery is best-effort, so the response can be on the reviewer's screen and out of the relay's reach. The relay reads the pane twice and then stops; the round is run again, by a fresh reviewer, and that reviewer's work is spent a second time.
 - A capture written before the phase was part of its name, `HX-NNN-review.txt`, is counted against the phase the task is in when the relay reads it, and the relay says which files it charged there. That keeps a task already in flight from restarting its budget at zero, at the cost of charging an earlier phase's captures to the current one. Rename such a file to `HX-NNN-<plan|implementation>-<review|arbitration>.txt` to place it exactly.
 
@@ -249,7 +376,7 @@ On each machine, run `spartan-relay setup`, then remove the Bridge runtime and i
 npm test
 ```
 
-The tests cover the protocol logic and pane placement without a multiplexer. Run `--dry-run` against a real task before a change that touches the adapter.
+The tests cover the protocol logic, pane placement, and whole runs in temporary repositories against a stand-in for herdr. None needs a multiplexer. Run `--dry-run` against a real task before a change that touches the adapter.
 
 ## License
 

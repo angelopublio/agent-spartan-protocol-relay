@@ -3,10 +3,13 @@
 import { execFileSync } from "node:child_process";
 import { Stop, log } from "../../core/errors.mjs";
 import { stopIfSignalled } from "../../core/interrupt.mjs";
-import { hostForKind } from "../../core/hosts.mjs";
+import { accessArgs, hostForKind } from "../../core/hosts.mjs";
+import { inRepo, sessionMismatch } from "../../core/roots.mjs";
 import { modelArgs } from "../../core/bindings.mjs";
 import { captureBodyLines, capturedTheResponse } from "../../core/task.mjs";
-import { SCREEN_LINES, guardNotice, guardStop, hasPendingPaste, screenGuard } from "../../core/host-screen.mjs";
+import { SCREEN_LINES, guardNotice, guardStop, hasPendingPaste, screenGuard, startupEnded, startupNotice } from "../../core/host-screen.mjs";
+
+export { inRepo };
 
 export const NAME_PREFIX = "sp";
 
@@ -31,6 +34,10 @@ export const MAX_PASTE_SUBMITS = 3;
 // herdr can read a working agent as idle for a moment, for example while the host redraws
 // its footer. A finish counts only once the state holds this long.
 export const SETTLE_MS = 10_000;
+
+// How often the relay looks at a session it has just opened, until no question has been seen
+// for the settling time.
+const STARTUP_POLL_MS = 1_000;
 
 class HerdrError extends Error {
   constructor(code, message) {
@@ -102,6 +109,32 @@ function waitForHuman(agent) {
 
 function liveAgents() {
   return herdr(["agent", "list"])?.result?.agents || [];
+}
+
+// The live agents, or a failure when herdr's answer holds no list. An empty list says an agent
+// is gone, so an answer that says nothing must not be read as one.
+function listedAgents() {
+  const agents = herdr(["agent", "list"])?.result?.agents;
+  if (!Array.isArray(agents)) throw new HerdrError("herdr_failed", "herdr agent list returned no list of agents");
+  return agents;
+}
+
+// Whether the agent of a round that never came back is out of the way: `gone`, `settled`, or
+// the state it is in instead. It is looked up by name and by pane, and every match has to have
+// finished. A finish counts only when it holds for the settling time, as it does for a round
+// this run dispatched.
+export function agentState({ agent, pane }, { list = listedAgents, wait = sleep } = {}) {
+  const finished = (a) => a.agent_status === "idle" || a.agent_status === "done";
+  const look = () => {
+    const matches = list().filter((a) => a.name === agent || a.pane_id === pane);
+    if (!matches.length) return "gone";
+    const busy = matches.find((a) => !finished(a));
+    return busy ? busy.agent_status || "unknown" : "settled";
+  };
+  const first = look();
+  if (first !== "settled") return first;
+  wait(SETTLE_MS);
+  return look();
 }
 
 // The relay splits the widest pane of its own tab, preferring panes the human has not
@@ -217,6 +250,7 @@ function release(agent) {
 
 function startAgent(state, host, mode, name, binding) {
   const h = state.hosts[host];
+  const access = accessArgs({ host, kind: h.kind, mode, opsRoot: state.opsRoot }); // refuses before any pane is touched
   const stale = liveAgents().find((a) => a.name === name);
   if (stale) {
     if (mode !== "reviewer") throw new Stop(`an agent named ${name} is still live in pane ${stale.pane_id}; close it or pass --producer ${name}`);
@@ -225,7 +259,8 @@ function startAgent(state, host, mode, name, binding) {
   }
   const pane = agentPane(state, host, Object.entries(h.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]));
   const agent = { name, pane, host, kind: h.kind, owned: true };
-  const args = ["agent", "start", name, "--kind", h.kind, "--pane", pane, "--timeout", "60000", "--", ...h[mode], ...modelArgs(h.kind, binding)];
+  const args = ["agent", "start", name, "--kind", h.kind, "--pane", pane, "--timeout", "60000", "--", ...h[mode], ...access, ...modelArgs(h.kind, binding)];
+  let notReady = false;
   for (let attempt = 1; ; attempt++) {
     try {
       herdr(args);
@@ -233,7 +268,7 @@ function startAgent(state, host, mode, name, binding) {
     } catch (e) {
       stopIfSignalled(e); // never retried, never rewritten as a startup failure
       if (e.code === "agent_not_ready") {
-        waitForHuman(agent); // e.g. a trust-folder or update prompt at startup
+        notReady = true; // e.g. a trust-folder or update prompt at startup
         break;
       }
       if (attempt < 5 && e.code !== "agent_name_taken") {
@@ -248,7 +283,59 @@ function startAgent(state, host, mode, name, binding) {
   log(`●  started ${host}${model} as ${name} (${mode}) in pane ${pane}`);
   agent.model = binding ? `${binding.model}/${binding.effort}` : null;
   agent.modelId = binding?.model || null;
+  if (state.paneGuard || notReady) awaitOpened(agent, { notReady, readsScreen: state.paneGuard });
   return agent;
+}
+
+// Waits until a session the relay has just opened asks nothing, and returns once no question
+// has been seen for the settling time. A host can ask whether a folder is trusted while herdr
+// reports it idle, can ask a second question after the first, and can draw either a moment
+// late. The answer belongs to the human, so this types nothing, sends no key, and has no time
+// limit: the round has not been sent, and nothing is lost by waiting.
+//
+// Until a question has been open, a reading that failed or came back blank says nothing, as it
+// does everywhere else here. After that it is not taken for an answer, because a host clears
+// its screen between two questions, and a session missing from herdr's list has ended.
+function awaitOpened(agent, { notReady, readsScreen }) {
+  const told = new Set();
+  let asked = false;
+  let title = null;
+  let missing = 0;
+  for (let clear = 0; ; sleep(STARTUP_POLL_MS)) {
+    let session = null;
+    let listed = true;
+    try {
+      session = listedAgents().find((a) => a.name === agent.name || a.pane_id === agent.pane) || null;
+    } catch (e) {
+      stopIfSignalled(e);
+      if (asked) throw new Stop(`could not tell whether ${agent.name} is still opening in pane ${agent.pane}: ${e.message}. Nothing was sent; read that pane, then run the same command again.`, { notSent: true });
+      listed = false;
+    }
+    const screen = readsScreen ? readScreen(agent) : null;
+    const guard = screenGuard({ kind: agent.kind, screen });
+    const seen = guard?.reason === "dialog" ? guard.says : null;
+    const state = session?.agent_status;
+    if (state === "idle" || state === "done") notReady = false;
+
+    missing = asked && listed && !session ? missing + 1 : 0;
+    if (missing >= 2) throw new Stop(startupEnded({ agent, title }), { notSent: true });
+
+    if (seen || state === "blocked" || notReady) {
+      // A question without a title is announced only when none is open yet: it is usually the
+      // same one, seen by herdr and not by the reading.
+      if (seen ? !told.has(seen) : !asked) notify("spartan-relay", startupNotice({ agent, title: seen }));
+      if (seen) told.add(seen);
+      title = seen || title;
+      asked = true;
+      clear = 0;
+      continue;
+    }
+    if (asked && (!session || (readsScreen && !screen?.trim()))) continue;
+    clear++;
+    if ((clear - 1) * STARTUP_POLL_MS < SETTLE_MS) continue;
+    if (asked) log(`▶  ${agent.name} has no question open any more; continuing`);
+    return;
+  }
 }
 
 // What the pane itself shows, or null when the read failed. A failed read is not evidence
@@ -272,7 +359,7 @@ function guardPane(agent, { id, model, typed }) {
   // The refusal is announced as well as printed: what it waits for is a human in front of the
   // pane, and the relay pane is often not the one being watched.
   notify("spartan-relay", guardNotice({ guard, agent }));
-  throw new Stop(guardStop({ guard, agent, id, typed }));
+  throw new Stop(guardStop({ guard, agent, id, typed }), { notSent: !typed });
 }
 
 // Presses Enter when the agent's input box still holds the unsent prompt. The prompt itself
@@ -331,6 +418,33 @@ function waitStarted(agent, round) {
   });
 }
 
+// The stop for a prompt that was sent and never worked on. The pane is read once more, because
+// a question open there explains it, and says more than any guess about the prompt.
+function neverStarted(agent, text, { id, paneGuard }) {
+  const guard = paneGuard ? screenGuard({ kind: agent.kind, screen: readScreen(agent) }) : null;
+  if (guard?.reason === "dialog") {
+    notify("spartan-relay", guardNotice({ guard, agent }));
+    return new Stop(guardStop({ guard, agent, id, typed: true }));
+  }
+  return new Stop(`${agent.name} never started working on the prompt within ${STALL_GRACE_MS / 1000} s. Read pane ${agent.pane}: a question may be open there, or the prompt may still be unsent in its input box. Only if the pane is idle and shows neither, check that "${text.split(/\s/)[0]}" is how this host invokes Spartan`);
+}
+
+function unfinished(agent, timeoutMs) {
+  return new Stop(`${agent.name} did not finish within ${timeoutMs / 60_000} min; its pane ${agent.pane} is left open`);
+}
+
+// Waits for a working agent to finish or block. Running out of time is a stop that names the
+// pane, as it is for the prompt itself, not a herdr failure.
+function waitFinished(agent, ms, timeoutMs) {
+  try {
+    return herdr(["agent", "wait", agent.name, "--timeout", String(ms)]);
+  } catch (e) {
+    stopIfSignalled(e);
+    if (e.code === "timeout") throw unfinished(agent, timeoutMs);
+    throw e;
+  }
+}
+
 function settle(agent, timeoutMs, status) {
   const deadline = Date.now() + timeoutMs;
   while (status === "done" || status === "idle") {
@@ -339,8 +453,8 @@ function settle(agent, timeoutMs, status) {
     if (now !== "working") return now;
     log(`…  ${agent.name} is working again; waiting`);
     const left = deadline - Date.now();
-    if (left <= 0) throw new Stop(`${agent.name} did not finish within ${timeoutMs / 60_000} min; its pane ${agent.pane} is left open`);
-    status = herdr(["agent", "wait", agent.name, "--timeout", String(left)])?.result?.agent?.agent_status ?? agentStatus(agent.name);
+    if (left <= 0) throw unfinished(agent, timeoutMs);
+    status = waitFinished(agent, left, timeoutMs)?.result?.agent?.agent_status ?? agentStatus(agent.name);
   }
   return status;
 }
@@ -352,7 +466,13 @@ function settle(agent, timeoutMs, status) {
 // on. The pane is read before the prompt is typed, before any Enter the host dropped is
 // pressed, and once the round is back — the last one because a round that was typed into a
 // dialog can come back looking finished, having run on another model or not at all.
-function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, paneGuard = true } = {}) {
+//
+// `settleAfterHuman` is for a caller that records the round until the agent is done: once a
+// human has answered, the finish has to hold for the settling time there too, however often the
+// agent blocks again. Without it the first idle reading after an answer ends the round.
+//
+// A Stop thrown here is marked `notSent` only where the prompt certainly never left.
+function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, paneGuard = true, settleAfterHuman = false } = {}) {
   const round = { id, model, paneGuard };
   for (let attempt = 0; attempt < 2; attempt++) {
     if (paneGuard) guardPane(agent, { id, model, typed: false });
@@ -365,17 +485,21 @@ function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, pan
         waitForHuman(agent); // nothing was sent; send again once it is free
         continue;
       }
-      if (e.code === "timeout") throw new Stop(`${agent.name} did not finish within ${timeoutMs / 60_000} min; its pane ${agent.pane} is left open`);
+      if (e.code === "timeout") throw unfinished(agent, timeoutMs);
       if (e.code === "agent_prompt_stalled") {
         // The prompt was delivered, so never send it again. Wait for the agent to start, and
         // press Enter whenever the prompt is still sitting unsent in the input box.
-        if (!waitStarted(agent, round)) throw new Stop(`${agent.name} never started working on the prompt within ${STALL_GRACE_MS / 1000} s (pane ${agent.pane}); check that "${text.split(/\s/)[0]}" is how this host invokes Spartan`);
-        res = herdr(["agent", "wait", agent.name, "--timeout", String(timeoutMs)]);
+        if (!waitStarted(agent, round)) throw neverStarted(agent, text, round);
+        res = waitFinished(agent, timeoutMs, timeoutMs);
       } else {
-        throw new Stop(`prompting ${agent.name} failed: ${e.message}`);
+        throw new Stop(`prompting ${agent.name} failed: ${e.message}`, { notSent: e.code === "agent_blocked" });
       }
     }
-    const status = settle(agent, timeoutMs, res?.result?.agent?.agent_status ?? agentStatus(agent.name));
+    let status = settle(agent, timeoutMs, res?.result?.agent?.agent_status ?? agentStatus(agent.name));
+    while (settleAfterHuman && status === "blocked") {
+      waitForHuman(agent);
+      status = settle(agent, timeoutMs, "idle"); // the wait ended on an idle reading; it still has to hold
+    }
     if (status === "blocked") waitForHuman(agent);
     else if (status !== "done" && status !== "idle") throw new Stop(`${agent.name} ended in state "${status}"; pane ${agent.pane} is left open`);
     if (paneGuard) guardPane(agent, { id, model, typed: true });
@@ -398,12 +522,6 @@ function readOutput(agent) {
   sleep(READ_RETRY_MS);
   const second = read();
   return captureBodyLines(second) > captureBodyLines(first) ? second : first;
-}
-
-// A path that is the repository root itself or lies inside it. The trailing slash keeps a
-// sibling folder whose name merely begins with the root's from counting as inside it.
-export function inRepo(root, dir) {
-  return Boolean(root) && Boolean(dir) && (dir === root || dir.startsWith(`${root}/`));
 }
 
 // The names a run looks for when no --producer is given, in order: the relay's own producer
@@ -441,6 +559,9 @@ function isOwnProducer(name, names) {
 // Finds the live producer session to continue with, in this order: --producer, the names
 // `chooseProducer` knows, and, only when a review result needs a home, the single other
 // agent in this workspace.
+//
+// When the task is kept outside the checkout, a session found by any of these ways has to work
+// in the checkout and be able to reach the task, and that is checked before it is renamed.
 function findProducer(state, target, { required }) {
   const list = liveAgents();
   const names = state.names;
@@ -469,6 +590,11 @@ function findProducer(state, target, { required }) {
   if (!a) return null;
   const host = hostForKind(state.hosts, a.agent);
   if (!host) throw new Stop(`producer ${a.pane_id} runs "${a.agent}", which is not in the host table`);
+  if (state.opsRoot) {
+    accessArgs({ host, kind: a.agent, mode: "producer", opsRoot: state.opsRoot });
+    const mismatch = sessionMismatch(a, state.repo);
+    if (mismatch) throw new Stop(`the producer session ${a.name || "(unnamed)"} in pane ${a.pane_id} ${mismatch}, and this run needs one whose working directory belongs to the checkout ${state.repo} itself. Start the producer there, or name another one with --producer <name|pane>`);
+  }
   if (!name) {
     name = names.for("owner");
     herdr(["agent", "rename", a.pane_id, name]);
@@ -527,6 +653,7 @@ export const herdrAdapter = {
   requireEnvironment,
   describeLaunch,
   findProducer,
+  agentState,
   startAgent,
   runPrompt,
   readOutput,

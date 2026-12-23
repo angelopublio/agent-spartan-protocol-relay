@@ -26,6 +26,7 @@ import {
   screenGuard,
 } from "../src/core/host-screen.mjs";
 import { parseArgs } from "../src/cli.mjs";
+import { ADDED, ADDED_TYPED, DIRECTORY, FOLDER, ORDINARY, QUESTIONS } from "./questions.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/spartan-relay.mjs", import.meta.url));
 
@@ -158,6 +159,52 @@ test("an input box holding unsent text is read from the box, not from the transc
   assert.equal(inputBoxBusy(accepted), false);
   assert.equal(hasPendingPaste(accepted), true);
   assert.equal(hasPendingPaste(box("  → Add a follow-up")), false);
+});
+
+test("a host's question about trusting a folder is found, and quoted without the folder", () => {
+  const says = (kind, screen) => screenGuard({ kind, screen })?.says;
+  assert.equal(says("claude", FOLDER), "Trust this folder?");
+  assert.equal(says("claude", ADDED), "Adding a new directory:");
+  assert.equal(says("claude", ADDED_TYPED), "Adding a new directory:");
+  assert.equal(says("grok", DIRECTORY), "Do you trust the contents of this directory?");
+
+  // The caret and the order of the options do not matter, nor where a pane wraps the footer.
+  assert.equal(says("claude", FOLDER.replace("❯ No", "  No").replace("  Yes", "❯ Yes")), "Trust this folder?");
+  assert.equal(says("claude", FOLDER.replace(" ❯ No, exit\n   Yes, I trust this folder", "   Yes, I trust this folder\n ❯ No, exit")), "Trust this folder?");
+  assert.equal(says("claude", FOLDER.replace("· esc to cancel", "·\n esc to\n cancel")), "Trust this folder?");
+  // The second question under what is left of the first.
+  assert.equal(says("claude", FOLDER + ADDED), "Adding a new directory:");
+  // Grok without its version line, and with the question wrapped.
+  assert.equal(says("grok", DIRECTORY.replace(/ *Grok Build.*\n/, "").replace("contents of", "contents\n   of")), "Do you trust the contents of this directory?");
+  // A heading nobody has seen yet is still a question, and nothing of it is quoted.
+  assert.equal(says("claude", FOLDER.replace("Trust this folder?", "Something new for /path/to/code?")), "a question to answer with Yes or No");
+});
+
+test("a screen that is not such a question is not taken for one", () => {
+  // Every part has to be there.
+  for (const screen of [
+    FOLDER.replace("❯", " "), // no option is selected
+    FOLDER.replace("  Yes, I", "❯ Yes, I"), // both are
+    FOLDER.replace("Yes, I trust this folder", "No, never"),
+    FOLDER.replace(" enter to confirm · esc to cancel\n", ""),
+    FOLDER.replace(" enter to confirm", " Something else\n enter to confirm"),
+  ]) assert.equal(screenGuard({ kind: "claude", screen }), null, screen);
+  assert.equal(screenGuard({ kind: "grok", screen: DIRECTORY.replace("Do you trust", "Do you like") }), null);
+  assert.equal(screenGuard({ kind: "grok", screen: DIRECTORY.replace("No, quit                     n", "No, quit") }), null);
+
+  // An ordinary screen, alone and with each question quoted above its input box: as it was
+  // drawn, indented, and in a pane narrow enough to wrap it.
+  const wrap = (text, columns) => text.split("\n").flatMap((l) => l.match(new RegExp(`.{1,${columns}}`, "g")) || [""]).join("\n");
+  for (const [kind, ordinary] of Object.entries(ORDINARY)) {
+    assert.equal(screenGuard({ kind, screen: ordinary() }), null, kind);
+    for (const [name, question] of Object.entries(QUESTIONS)) {
+      for (const quoted of [question, question.replace(/^/gm, "  > "), question.trimEnd()]) {
+        for (const screen of [ordinary(quoted), wrap(ordinary(quoted), 40), wrap(ordinary(quoted), 24)]) {
+          assert.equal(hostScreen(kind).dialog(screen), null, `${kind} quoting ${name}:\n${screen}`);
+        }
+      }
+    }
+  }
 });
 
 test("nothing quoted from a screen carries an account identifier", () => {

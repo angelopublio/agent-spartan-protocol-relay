@@ -1,12 +1,14 @@
 // `spartan-relay doctor`: reports what is ready and what is missing, and changes nothing.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readBindings } from "../core/bindings.mjs";
-import { loadHosts, resolveHost } from "../core/hosts.mjs";
+import { accessArgs, loadHosts, resolveHost } from "../core/hosts.mjs";
+import { lockPath } from "../core/lock.mjs";
+import { OPS_SETTING, canonical, configuredOpsRoot, insideCode, repoRoot } from "../core/roots.mjs";
 import {
-  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which,
+  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which, withoutHardLinks,
 } from "./environment.mjs";
+import { NOT_TRUSTED, TRUSTED, folderTrust, recordsTrust, trustCommand } from "./trust.mjs";
 
 const SKILL_HINTS = {
   spartan: "run setup, or install the Agent Spartan Protocol skill",
@@ -48,9 +50,21 @@ export function skillCheck(dir, name, hosts) {
   };
 }
 
-function repoRoot(cwd) {
+// One doctor row for a folder a bound host works in. Trusting it is the human's decision, so
+// the row gives the command and nothing runs it. A record that cannot be read is no failure: a
+// run reads the host's own question off its pane in any case.
+export function trustRow({ host, kind, folder, cwd, env }) {
+  const { state, file } = folderTrust({ kind, folder, cwd, env });
+  if (state === TRUSTED) return { ok: true, label: `${host} trusts ${folder} (${file})`, hint: "" };
+  const settle = `to settle it, run \`${trustCommand({ kind, folder, env })}\` and answer there`;
+  const grok = kind === "grok" ? "; start it without a sandbox, which would keep it from saving the answer, and if it opens without asking, nothing is needed there" : "";
+  if (state === NOT_TRUSTED) return { ok: false, label: `${host} does not trust ${folder} yet (${file})`, hint: `${settle}${grok}` };
+  return { ok: null, label: `Could not check whether ${host} trusts ${folder}`, hint: `looked at ${file}; ${settle}${grok}` };
+}
+
+function repositoryOf(cwd) {
   try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return repoRoot(cwd);
   } catch {
     return null;
   }
@@ -83,9 +97,31 @@ export function checks({ cwd = process.cwd() } = {}) {
     add(c.state === "current" ? true : c.state === "missing" ? false : null, `Cursor detection fix: ${c.state}`, c.state === "missing" ? "run setup, or the herdr plugin action Spartan: install Cursor detection fix" : c.state === "different" ? `${c.target} differs from the shipped fix; review it` : "");
   }
 
-  const repo = repoRoot(cwd);
+  const repo = repositoryOf(cwd);
   if (repo) {
     add(null, `Repository ${path.basename(repo)}`);
+    // `ops` is null when the setting is not valid: nothing is then checked against the checkout
+    // in its place, because a run would not use it either.
+    const codeReal = canonical(repo);
+    let ops = null;
+    let configured = null;
+    try {
+      configured = configuredOpsRoot(repo);
+      ops = configured || codeReal;
+      add(true, `Operational root: ${configured ? `${configured} (${OPS_SETTING})` : "this checkout"}`);
+    } catch (e) {
+      add(false, `Operational root (${OPS_SETTING})`, e.message);
+    }
+    const external = Boolean(ops) && ops !== codeReal;
+    if (configured) {
+      try {
+        const locks = path.dirname(lockPath(ops, "0000"));
+        const type = withoutHardLinks(locks);
+        if (type) add(false, `The run lock's folder ${locks} is on a file system without hard links (${type})`, "a run stops before any agent opens; keep the repository that holds the operational root on a disk that has them");
+      } catch {
+        /* it cannot be told, and a run says so itself */
+      }
+    }
     let bindings = null;
     try {
       bindings = readBindings(repo);
@@ -95,6 +131,7 @@ export function checks({ cwd = process.cwd() } = {}) {
     }
     if (bindings) {
       const hosts = loadHosts(repo);
+      const bound = new Set();
       for (const b of Object.values(bindings)) {
         let host = null;
         try {
@@ -102,13 +139,33 @@ export function checks({ cwd = process.cwd() } = {}) {
         } catch {
           /* reported below */
         }
+        if (host) bound.add(host);
         const cli = AGENTS.find((a) => a.host === host)?.command;
-        add(Boolean(cli && which(cli)), `${b.binding}: ${b.host}, ${b.model} ${b.effort}`, host ? `${cli} is not on PATH` : `unknown host ${b.host}`);
+        let refused = null;
+        if (host && external) {
+          try {
+            accessArgs({ host, kind: hosts[host].kind, mode: /^(reviewer|arbiter)\./.test(b.binding) ? "reviewer" : "producer", opsRoot: ops });
+          } catch (e) {
+            refused = e.message;
+          }
+        }
+        add(!refused && Boolean(cli && which(cli)), `${b.binding}: ${b.host}, ${b.model} ${b.effort}`, refused || (host ? `${cli} is not on PATH` : `unknown host ${b.host}`));
+      }
+      for (const host of bound) {
+        const { kind, env } = hosts[host];
+        if (!recordsTrust(kind)) continue;
+        // Only Claude Code is given the operational root as a folder of its own.
+        for (const folder of [repo, ...(external && kind === "claude" ? [ops] : [])]) {
+          const row = trustRow({ host, kind, folder, cwd: repo, env });
+          add(row.ok, row.label, row.hint);
+        }
       }
     }
-    const ignored = output("git", ["-C", repo, "check-ignore", "-q", ".spartan-relay/x"]) !== null;
-    add(ignored, ".spartan-relay/ is git-ignored", "add .spartan-relay/ to .gitignore");
-    add(fs.existsSync(path.join(repo, "spartan", "tasks")) ? true : null, "spartan/tasks/ exists", "created by the first Spartan round");
+    // Captures have to be ignored only where they would enter the tree a reviewer is checked
+    // against, which an operational root outside the checkout never does.
+    const captures = ops && insideCode({ codeReal, ops }, ".spartan-relay");
+    if (captures) add(output("git", ["-C", codeReal, "check-ignore", "-q", `${captures}/x`]) !== null, `${captures}/ is git-ignored`, `add ${captures}/ to .gitignore`);
+    if (ops) add(fs.existsSync(path.join(ops, "spartan", "tasks")) ? true : null, `spartan/tasks/ exists${external ? " in the operational root" : ""}`, "created by the first Spartan round");
   }
   if (process.env.HERDR_ENV !== "1") add(null, "Not inside a herdr pane: run the relay from one");
   return out;

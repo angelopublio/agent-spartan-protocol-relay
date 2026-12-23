@@ -26,8 +26,27 @@ if [ -z "$P" ]; then
 fi
 A=$(cd <repo> && spartan-relay agent-name NNNN owner)
 herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --model <model> --effort <effort>
+herdr agent read "$A" --source recent --lines 40; sleep 10; herdr agent read "$A" --source recent --lines 40
+```
+
+Read both screens before you prompt. herdr can report `idle` while the host asks a question, and a prompt typed over it is lost or answers it. Claude Code asks `Trust this folder?`, and with `--add-dir` also `Adding a new directory:`; Grok asks `Do you trust the contents of this directory?`. `agent_not_ready` from `herdr agent start` usually means the same. If a question is open, send nothing to that pane, name the pane and the question to the human, and read the screen twice again once they have answered. When neither screen shows one:
+
+```sh
 herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ..."
 ```
+
+When `spartan-relay ops-root` prints a folder other than the checkout, the planner still starts in the checkout, but it needs access to that folder and has to be told about it. Only Claude Code can be the producer then:
+
+```sh
+OPS=$(cd <repo> && spartan-relay ops-root)
+herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --add-dir "$OPS" --model <model> --effort <effort>
+# read the screen twice, as above, before the prompt
+herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ...
+
+Paths under \`spartan/\` and \`.spartan-relay/\` are relative to the operational root: \`$OPS\`."
+```
+
+The relay refuses to adopt a session that works in another checkout, and it cannot see whether a session has the flag: one without it stops at its own permission prompt when it first touches the task.
 
 Take the name from `spartan-relay agent-name NNNN owner`, run in the repository, and never build it yourself. It prints one line, such as `sp-9kq2-0008-owner`: the prefix, a short hash of the repository, the task number, and the role. The relay adopts a session of exactly that name as the task's producer. The hash is in the name because herdr's agent-name registry is global to the machine while Spartan task numbers restart at 0001 in every repository, so two checkouts at the same task number would otherwise compete for one set of names. The command resolves the repository the way a run does, so its answer is the name the run looks for; a name assembled by hand is not.
 
@@ -54,11 +73,15 @@ herdr pane read <relay-pane> --source recent-unwrapped --lines 300
 
 The sentinel is in a zsh `always` block, not after a `;`, because the relay has to be stoppable. An interactive zsh that takes SIGINT abandons the rest of a `;` list, so `spartan-relay …; echo …` prints no sentinel after a `C-c` and a wait on that sentinel alone never ends. An `always` block runs anyway: `{ sleep 30 } always { echo "ALWAYS-EXIT-$?" }` prints `^CALWAYS-EXIT-130`. Verify this in an interactive pane only; a non-interactive zsh handles SIGINT differently, so a script proves nothing about it either way.
 
+When the operational root is not the checkout, keep `cd <repo>` and give the task's absolute path, `<ops-root>/spartan/tasks/NNNN-slug.md`.
+
+`⏸` means that an agent waits for the human. When it names a session that `asks` something or `waits for your answer` while it opens, tell the human the pane and the question. The relay continues on its own after the answer, so do not rerun it. That `⏸` stays in the scrollback and would match at once, so make the next wait look for `has no question open any more`, the sentinel or `⏹` instead.
+
 Use a fresh sentinel each run: an old one stays in the scrollback and would match at once. Run the wait in the background so the cockpit stays responsive.
 
 Give the wait a `--timeout` rather than letting it block forever, and treat a timeout as "read the pane and wait again", never as the run having failed: one wait covers many rounds, so a task can outlast any timeout you pick. An hour is long enough that a timeout means something is wrong, and short enough that the cockpit does not hang on an end that prints nothing at all — the process killed outright, or the pane losing the sentinel. Both ordinary ends do print: the relay bounds every round, and it announces its own stop (`⏹`, exit 130).
 
-Stop a running relay with `herdr pane send-keys <relay-pane> C-c`. The relay prints one `⏹` line naming the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. That agent is not signalled and keeps working: let its round finish before you do anything with its pane. Rerunning the same command resumes from the task file.
+Stop a running relay with `herdr pane send-keys <relay-pane> C-c`. The relay prints one `⏹` line naming the handoff still outstanding and the pane the dispatched agent is still working in, and exits 130. That agent is not signalled and keeps working: let its round finish before you do anything with its pane. Rerunning the same command resumes from the task file, unless the `⏹` line names a captured verdict or a run lock; then the next run checks that first and may stop there.
 
 ## Agent state
 
