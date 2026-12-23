@@ -3,10 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { readBindings } from "../core/bindings.mjs";
 import { accessArgs, loadHosts, resolveHost } from "../core/hosts.mjs";
+import { lockPath } from "../core/lock.mjs";
 import { OPS_SETTING, canonical, configuredOpsRoot, insideCode, repoRoot } from "../core/roots.mjs";
 import {
-  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which,
+  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which, withoutHardLinks,
 } from "./environment.mjs";
+import { NOT_TRUSTED, TRUSTED, folderTrust, recordsTrust, trustCommand } from "./trust.mjs";
 
 const SKILL_HINTS = {
   spartan: "run setup, or install the Agent Spartan Protocol skill",
@@ -46,6 +48,18 @@ export function skillCheck(dir, name, hosts) {
     label: `skill ${name} is installed ${report.installations.length} times under ${dir} (${who})`,
     hint: `${parts.join("; ")}.${note}${action}`,
   };
+}
+
+// One doctor row for a folder a bound host works in. Trusting it is the human's decision, so
+// the row gives the command and nothing runs it. A record that cannot be read is no failure: a
+// run reads the host's own question off its pane in any case.
+export function trustRow({ host, kind, folder, cwd, env }) {
+  const { state, file } = folderTrust({ kind, folder, cwd, env });
+  if (state === TRUSTED) return { ok: true, label: `${host} trusts ${folder} (${file})`, hint: "" };
+  const settle = `to settle it, run \`${trustCommand({ kind, folder, env })}\` and answer there`;
+  const grok = kind === "grok" ? "; start it without a sandbox, which would keep it from saving the answer, and if it opens without asking, nothing is needed there" : "";
+  if (state === NOT_TRUSTED) return { ok: false, label: `${host} does not trust ${folder} yet (${file})`, hint: `${settle}${grok}` };
+  return { ok: null, label: `Could not check whether ${host} trusts ${folder}`, hint: `looked at ${file}; ${settle}${grok}` };
 }
 
 function repositoryOf(cwd) {
@@ -90,14 +104,24 @@ export function checks({ cwd = process.cwd() } = {}) {
     // in its place, because a run would not use it either.
     const codeReal = canonical(repo);
     let ops = null;
+    let configured = null;
     try {
-      const configured = configuredOpsRoot(repo);
+      configured = configuredOpsRoot(repo);
       ops = configured || codeReal;
       add(true, `Operational root: ${configured ? `${configured} (${OPS_SETTING})` : "this checkout"}`);
     } catch (e) {
       add(false, `Operational root (${OPS_SETTING})`, e.message);
     }
     const external = Boolean(ops) && ops !== codeReal;
+    if (configured) {
+      try {
+        const locks = path.dirname(lockPath(ops, "0000"));
+        const type = withoutHardLinks(locks);
+        if (type) add(false, `The run lock's folder ${locks} is on a file system without hard links (${type})`, "a run stops before any agent opens; keep the repository that holds the operational root on a disk that has them");
+      } catch {
+        /* it cannot be told, and a run says so itself */
+      }
+    }
     let bindings = null;
     try {
       bindings = readBindings(repo);
@@ -107,6 +131,7 @@ export function checks({ cwd = process.cwd() } = {}) {
     }
     if (bindings) {
       const hosts = loadHosts(repo);
+      const bound = new Set();
       for (const b of Object.values(bindings)) {
         let host = null;
         try {
@@ -114,6 +139,7 @@ export function checks({ cwd = process.cwd() } = {}) {
         } catch {
           /* reported below */
         }
+        if (host) bound.add(host);
         const cli = AGENTS.find((a) => a.host === host)?.command;
         let refused = null;
         if (host && external) {
@@ -124,6 +150,15 @@ export function checks({ cwd = process.cwd() } = {}) {
           }
         }
         add(!refused && Boolean(cli && which(cli)), `${b.binding}: ${b.host}, ${b.model} ${b.effort}`, refused || (host ? `${cli} is not on PATH` : `unknown host ${b.host}`));
+      }
+      for (const host of bound) {
+        const { kind, env } = hosts[host];
+        if (!recordsTrust(kind)) continue;
+        // Only Claude Code is given the operational root as a folder of its own.
+        for (const folder of [repo, ...(external && kind === "claude" ? [ops] : [])]) {
+          const row = trustRow({ host, kind, folder, cwd: repo, env });
+          add(row.ok, row.label, row.hint);
+        }
       }
     }
     // Captures have to be ignored only where they would enter the tree a reviewer is checked

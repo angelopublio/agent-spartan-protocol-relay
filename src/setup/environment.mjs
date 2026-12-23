@@ -261,3 +261,25 @@ export function cursorOverride() {
   const state = !fs.existsSync(target) ? "missing" : fs.readFileSync(target, "utf8") === fs.readFileSync(source, "utf8") ? "current" : "different";
   return { source, target, state };
 }
+
+// File systems known to have no hard links, by the names macOS and Linux give them.
+const NO_HARD_LINKS = new Set(["exfat", "fuse.exfat", "msdos", "vfat", "fat", "fat32"]);
+
+// The type of the file system a folder is on when that type is known to have no hard links,
+// or null, also when it cannot be told. It is read from the list of mounts, because trying a
+// link would write. macOS prints `<device> on <folder> (<type>, …)`, Linux
+// `<device> on <folder> type <type> (…)`.
+export function withoutHardLinks(dir, mounts = output("mount", [])) {
+  let real = path.resolve(dir);
+  while (!fs.existsSync(real) && path.dirname(real) !== real) real = path.dirname(real);
+  real = fs.realpathSync.native(real);
+  let best = null;
+  for (const line of (mounts || "").split("\n")) {
+    const m = line.match(/^.+? on (\/.*) type (\S+) \(.*\)$/) || line.match(/^.+? on (\/.*) \(([^,()]+)[^()]*\)$/);
+    if (!m) continue;
+    const [, point, type] = m;
+    const holds = point === "/" || real === point || real.startsWith(`${point}/`);
+    if (holds && point.length >= (best?.point.length ?? 0)) best = { point, type: type.toLowerCase() }; // a later mount hides an earlier one
+  }
+  return best && NO_HARD_LINKS.has(best.type) ? best.type : null;
+}

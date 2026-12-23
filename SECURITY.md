@@ -14,6 +14,8 @@ Please include, when safe: the affected version or commit, the affected componen
 
 - It never authenticates a user or provider and never invokes login, logout, or account selection. Each coding-agent CLI owns its own sign-in.
 - It reads no credential store and passes no credential to an agent. `hosts.json` holds launch flags and an invocation token such as `/spartan`, never a secret.
+- `spartan-relay doctor` reads three files in which hosts record the folders you trust: Claude Code's `.claude.json`, Grok's `trusted_folders.toml` and Codex's `config.toml`. The first one also holds account data. `doctor` uses only whether the folders in question are trusted, and prints that answer and the file's path. It keeps, prints and logs no other value, and never quotes an error that could. It never writes these files.
+- It never answers a host's question about trusting a folder, passes no trust flag, and writes no host's configuration. Trust lets a folder's hooks, plugins and instructions run, so that decision stays with you.
 - It starts reviewers with each CLI's read-only flags and stops the run if the working tree, the current commit, the task file or the task's captures change during a review.
 - It does not limit what a reviewer may read. A reviewer can read files outside the project, so keeping tasks in a repository shared by several projects is not yet suitable for confidential client work.
 - With `spartan.opsRoot` set, it writes a lock file in the Git directory of the repository that holds the tasks, under `spartan-relay/locks/`. The file holds folder paths, a process id, a start time, and the handoff, agent name and pane of the round in progress. It is never versioned and holds no credential.
