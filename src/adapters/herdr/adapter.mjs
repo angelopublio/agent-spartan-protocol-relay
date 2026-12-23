@@ -7,7 +7,7 @@ import { accessArgs, hostForKind } from "../../core/hosts.mjs";
 import { inRepo, sessionMismatch } from "../../core/roots.mjs";
 import { modelArgs } from "../../core/bindings.mjs";
 import { captureBodyLines, capturedTheResponse } from "../../core/task.mjs";
-import { SCREEN_LINES, guardNotice, guardStop, hasPendingPaste, screenGuard } from "../../core/host-screen.mjs";
+import { SCREEN_LINES, guardNotice, guardStop, hasPendingPaste, screenGuard, startupEnded, startupNotice } from "../../core/host-screen.mjs";
 
 export { inRepo };
 
@@ -34,6 +34,10 @@ export const MAX_PASTE_SUBMITS = 3;
 // herdr can read a working agent as idle for a moment, for example while the host redraws
 // its footer. A finish counts only once the state holds this long.
 export const SETTLE_MS = 10_000;
+
+// How often the relay looks at a session it has just opened, until no question has been seen
+// for the settling time.
+const STARTUP_POLL_MS = 1_000;
 
 class HerdrError extends Error {
   constructor(code, message) {
@@ -256,6 +260,7 @@ function startAgent(state, host, mode, name, binding) {
   const pane = agentPane(state, host, Object.entries(h.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]));
   const agent = { name, pane, host, kind: h.kind, owned: true };
   const args = ["agent", "start", name, "--kind", h.kind, "--pane", pane, "--timeout", "60000", "--", ...h[mode], ...access, ...modelArgs(h.kind, binding)];
+  let notReady = false;
   for (let attempt = 1; ; attempt++) {
     try {
       herdr(args);
@@ -263,7 +268,7 @@ function startAgent(state, host, mode, name, binding) {
     } catch (e) {
       stopIfSignalled(e); // never retried, never rewritten as a startup failure
       if (e.code === "agent_not_ready") {
-        waitForHuman(agent); // e.g. a trust-folder or update prompt at startup
+        notReady = true; // e.g. a trust-folder or update prompt at startup
         break;
       }
       if (attempt < 5 && e.code !== "agent_name_taken") {
@@ -278,7 +283,59 @@ function startAgent(state, host, mode, name, binding) {
   log(`●  started ${host}${model} as ${name} (${mode}) in pane ${pane}`);
   agent.model = binding ? `${binding.model}/${binding.effort}` : null;
   agent.modelId = binding?.model || null;
+  if (state.paneGuard || notReady) awaitOpened(agent, { notReady, readsScreen: state.paneGuard });
   return agent;
+}
+
+// Waits until a session the relay has just opened asks nothing, and returns once no question
+// has been seen for the settling time. A host can ask whether a folder is trusted while herdr
+// reports it idle, can ask a second question after the first, and can draw either a moment
+// late. The answer belongs to the human, so this types nothing, sends no key, and has no time
+// limit: the round has not been sent, and nothing is lost by waiting.
+//
+// Until a question has been open, a reading that failed or came back blank says nothing, as it
+// does everywhere else here. After that it is not taken for an answer, because a host clears
+// its screen between two questions, and a session missing from herdr's list has ended.
+function awaitOpened(agent, { notReady, readsScreen }) {
+  const told = new Set();
+  let asked = false;
+  let title = null;
+  let missing = 0;
+  for (let clear = 0; ; sleep(STARTUP_POLL_MS)) {
+    let session = null;
+    let listed = true;
+    try {
+      session = listedAgents().find((a) => a.name === agent.name || a.pane_id === agent.pane) || null;
+    } catch (e) {
+      stopIfSignalled(e);
+      if (asked) throw new Stop(`could not tell whether ${agent.name} is still opening in pane ${agent.pane}: ${e.message}. Nothing was sent; read that pane, then run the same command again.`, { notSent: true });
+      listed = false;
+    }
+    const screen = readsScreen ? readScreen(agent) : null;
+    const guard = screenGuard({ kind: agent.kind, screen });
+    const seen = guard?.reason === "dialog" ? guard.says : null;
+    const state = session?.agent_status;
+    if (state === "idle" || state === "done") notReady = false;
+
+    missing = asked && listed && !session ? missing + 1 : 0;
+    if (missing >= 2) throw new Stop(startupEnded({ agent, title }), { notSent: true });
+
+    if (seen || state === "blocked" || notReady) {
+      // A question without a title is announced only when none is open yet: it is usually the
+      // same one, seen by herdr and not by the reading.
+      if (seen ? !told.has(seen) : !asked) notify("spartan-relay", startupNotice({ agent, title: seen }));
+      if (seen) told.add(seen);
+      title = seen || title;
+      asked = true;
+      clear = 0;
+      continue;
+    }
+    if (asked && (!session || (readsScreen && !screen?.trim()))) continue;
+    clear++;
+    if ((clear - 1) * STARTUP_POLL_MS < SETTLE_MS) continue;
+    if (asked) log(`▶  ${agent.name} has no question open any more; continuing`);
+    return;
+  }
 }
 
 // What the pane itself shows, or null when the read failed. A failed read is not evidence
@@ -361,6 +418,17 @@ function waitStarted(agent, round) {
   });
 }
 
+// The stop for a prompt that was sent and never worked on. The pane is read once more, because
+// a question open there explains it, and says more than any guess about the prompt.
+function neverStarted(agent, text, { id, paneGuard }) {
+  const guard = paneGuard ? screenGuard({ kind: agent.kind, screen: readScreen(agent) }) : null;
+  if (guard?.reason === "dialog") {
+    notify("spartan-relay", guardNotice({ guard, agent }));
+    return new Stop(guardStop({ guard, agent, id, typed: true }));
+  }
+  return new Stop(`${agent.name} never started working on the prompt within ${STALL_GRACE_MS / 1000} s. Read pane ${agent.pane}: a question may be open there, or the prompt may still be unsent in its input box. Only if the pane is idle and shows neither, check that "${text.split(/\s/)[0]}" is how this host invokes Spartan`);
+}
+
 function unfinished(agent, timeoutMs) {
   return new Stop(`${agent.name} did not finish within ${timeoutMs / 60_000} min; its pane ${agent.pane} is left open`);
 }
@@ -421,7 +489,7 @@ function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, pan
       if (e.code === "agent_prompt_stalled") {
         // The prompt was delivered, so never send it again. Wait for the agent to start, and
         // press Enter whenever the prompt is still sitting unsent in the input box.
-        if (!waitStarted(agent, round)) throw new Stop(`${agent.name} never started working on the prompt within ${STALL_GRACE_MS / 1000} s (pane ${agent.pane}); check that "${text.split(/\s/)[0]}" is how this host invokes Spartan`);
+        if (!waitStarted(agent, round)) throw neverStarted(agent, text, round);
         res = waitFinished(agent, timeoutMs, timeoutMs);
       } else {
         throw new Stop(`prompting ${agent.name} failed: ${e.message}`, { notSent: e.code === "agent_blocked" });

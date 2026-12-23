@@ -35,7 +35,9 @@ folder, set it there: git config --local spartan.opsRoot <absolute path>
 Before typing into any agent pane it reads that pane, and refuses to type when the host has a
 choice open over its input box, when the input box already holds unsent text, or when the
 host's status line names a model other than the one AGENTS.md binds for the round.
---no-pane-guard turns that reading off, for a pane it misreads.
+A session the relay has just opened can ask a question first, such as whether you trust the
+folder. The relay never answers it: it notifies you, waits, and goes on once you have answered.
+--no-pane-guard turns all of that reading off, for a pane it misreads.
 
 It reads the Next Handoff a Spartan round wrote into the task file, opens the bound host,
 sends the prompt, waits, and carries a read-only reviewer's result back to the producer

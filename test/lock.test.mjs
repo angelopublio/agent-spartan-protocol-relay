@@ -71,6 +71,36 @@ test("a lock is created once, updated by its holder, and removed only by its hol
   });
 });
 
+test("a lock on a file system without hard links names the cause, and any other failure stays as it is", () => {
+  withDir((dir) => {
+    const file = path.join(dir, "k-0042.json");
+    const link = fs.linkSync;
+    const failing = (code) => {
+      fs.linkSync = () => {
+        throw Object.assign(new Error(`${code}: raw failure, link`), { code });
+      };
+      try {
+        createLock(file, OWNER);
+      } catch (e) {
+        return e;
+      } finally {
+        fs.linkSync = link;
+      }
+      throw new Error("the lock was created");
+    };
+    for (const code of ["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM"]) {
+      const e = failing(code);
+      assert.ok(e instanceof Stop);
+      assert.ok(e.message.includes(`could not create the run lock ${file}: its file system has no hard links (${code}), as on ExFAT and FAT`), e.message);
+      assert.match(e.message, /Keep the repository that holds the operational root on a disk that has them/);
+      assert.doesNotMatch(e.message, /raw failure/);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    }
+    assert.equal(failing("EIO").message, `could not create the run lock ${file}: EIO: raw failure, link`);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
+});
+
 test("a lock that cannot be understood stops the run and is left alone", () => {
   withDir((dir) => {
     const file = path.join(dir, "k-0042.json");

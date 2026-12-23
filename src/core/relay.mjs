@@ -238,7 +238,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
   if (!taskNo) throw new Stop("task file name must start with its four-digit number");
   // Agent names carry a digest of this repository as well as the task number; see names.mjs.
   const names = agentNames(adapter.namePrefix, repo, taskNo);
-  const state = { hosts, repo, opsRoot: external ? ops : null, rel, taskNo, names, task: readTask(taskPath), producer: null, bindings: readBindings(repo) };
+  const state = { hosts, repo, opsRoot: external ? ops : null, rel, taskNo, names, task: readTask(taskPath), producer: null, bindings: readBindings(repo), paneGuard: opts.paneGuard !== false };
   // Where this task's captures live. They carry the review budget and the arbitration record,
   // so both are read from disk per round rather than held in this process.
   const taskCaptures = path.join(CAPTURES, taskNo);
@@ -303,11 +303,12 @@ export function run(opts, adapter, onDispatch = () => {}) {
     lock?.setRound({ id, role: role || null, readOnly, persists: Boolean(capture), capture, agent: agent.name, pane: agent.pane });
     onDispatch({ id, doing, name: agent.name, pane: agent.pane, rel, ...(kept ? { capture: kept } : {}), ...(lock ? { lock: lock.file } : {}) });
     try {
-      adapter.runPrompt(agent, prompt, timeoutMs, { id, model, paneGuard: opts.paneGuard !== false, settleAfterHuman: Boolean(lock) });
+      adapter.runPrompt(agent, prompt, timeoutMs, { id, model, paneGuard: state.paneGuard, settleAfterHuman: Boolean(lock) });
     } catch (e) {
       if (e instanceof Stop) {
         if (e.notSent) lock?.setRound(null);
-        e.message += rerunNotes({ capture: kept, lock: lock?.round ? lock.file : null });
+        const notes = rerunNotes({ capture: kept, lock: lock?.round ? lock.file : null });
+        if (notes) e.message += `${/[.!?]$/.test(e.message) ? "" : "."}${notes}`;
         lockNoted = true;
       }
       throw e;

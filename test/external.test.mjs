@@ -1,5 +1,6 @@
-// Runs whose task lives outside the checkout, and the run lock, end to end: the real binary in
-// temporary repositories against a stand-in for the `herdr` CLI.
+// Runs whose task lives outside the checkout, the run lock, and sessions that ask a question
+// as they open, end to end: the real binary in temporary repositories against a stand-in for
+// the `herdr` CLI.
 //
 // The stand-in answers from files, so a test says what each agent looks like, and runs one
 // shell fragment per prompt, which is what the prompted agent does. Its folder also holds a
@@ -14,6 +15,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { lockPath } from "../src/core/lock.mjs";
 import { agentNames } from "../src/core/names.mjs";
+import { ADDED, ADDED_TYPED, DIRECTORY, FOLDER, ORDINARY, QUESTIONS } from "./questions.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/spartan-relay.mjs", import.meta.url));
 const ACTION = fileURLToPath(new URL("../adapters/herdr/actions/run-relay.mjs", import.meta.url));
@@ -79,7 +81,10 @@ series() {
   exit 0
 }
 case "$1 $2" in
-  "agent list") series list ;;
+  "agent list")
+    [ -f "$F/started" ] && [ -f "$F/opened.1" ] && series opened
+    series list ;;
+  "agent start") : > "$F/started"; series start ;;
   "agent get") series get ;;
   "agent wait") series wait ;;
   "agent prompt") : > "$F/prompted"; series prompt ;;
@@ -87,7 +92,9 @@ case "$1 $2" in
   "agent read")
     case "$*" in
       *recent-unwrapped*) cat "$F/output" ;;
-      *) [ -f "$F/screen-$3" ] && cat "$F/screen-$3" ;;
+      *)
+        [ -f "$F/screen-$3.1" ] && series "screen-$3"
+        [ -f "$F/screen-$3" ] && cat "$F/screen-$3" ;;
     esac ;;
   "tab create") printf '{"result":{"root_pane":{"pane_id":"w1:p9"}}}\\n' ;;
   *) printf '{}\\n' ;;
@@ -112,23 +119,31 @@ const session = (w, over = {}) => ({ name: agentNames("sp", over.checkout || w.c
 // A prompt is what the agent does before it reports that it is done; `raw` is the whole answer.
 const raw = (text) => ({ raw: text });
 
-// What the stand-in answers from now on. Every series starts again.
-function script(w, { prompts = [], agents = null, lists = null, gets = [status("done")], waits = [], closes = [], output = answer("APPROVED"), screens = {} } = {}) {
+// What the stand-in answers from now on. Every series starts again. `opened` is the list of
+// agents once one was started, and a screen given as an array is a series of readings.
+function script(w, { prompts = [], agents = null, lists = null, starts = [], opened = [], gets = [status("done")], waits = [], closes = [], output = answer("APPROVED"), screens = {} } = {}) {
   fs.rmSync(w.fake, { recursive: true, force: true });
   fs.mkdirSync(w.fake);
   const series = (name, entries) => entries.forEach((text, i) => fs.writeFileSync(path.join(w.fake, `${name}.${i + 1}`), `${text}\n`));
   series("prompt", prompts.map((p) => p.raw ?? `${p}\n${status("done")}`));
   series("list", lists || [listing(agents || [session(w)])]);
+  series("start", starts);
+  series("opened", opened);
   series("get", gets);
   series("wait", waits);
   series("close", closes);
   fs.writeFileSync(path.join(w.fake, "output"), output);
   fs.writeFileSync(path.join(w.fake, "calls"), "");
-  for (const [name, text] of Object.entries(screens)) fs.writeFileSync(path.join(w.fake, `screen-${name}`), text);
+  for (const [name, text] of Object.entries(screens)) {
+    if (Array.isArray(text)) series(`screen-${name}`, text.map((t) => (t === null ? UNREADABLE : `printf '%s' ${q(t)}`)));
+    else fs.writeFileSync(path.join(w.fake, `screen-${name}`), text);
+  }
 }
+const failure = (code, message) => `printf '%s\\n' ${q(JSON.stringify({ error: { code, message } }))}; exit 1`;
+const UNREADABLE = failure("agent_read_failed", "no screen");
 
 function environment(w, fake = w.fake) {
-  const env = { ...process.env, PATH: `${w.bin}:${process.env.PATH}`, FAKE_HERDR: fake, HERDR_ENV: "1", HERDR_WORKSPACE_ID: "w1", XDG_CONFIG_HOME: w.dir };
+  const env = { ...process.env, ...w.env, PATH: `${w.bin}:${process.env.PATH}`, FAKE_HERDR: fake, HERDR_ENV: "1", HERDR_WORKSPACE_ID: "w1", XDG_CONFIG_HOME: w.dir };
   delete env.HERDR_PANE_ID;
   return env;
 }
@@ -738,6 +753,199 @@ scenario("the herdr action runs the task it finds in the operational root", asyn
   assert.match(act(local).calls, /&& spartan-relay 'spartan\/tasks\/0042-x\.md'/);
 });
 
-describe("tasks kept outside the checkout, and the run lock", { concurrency: 4 }, () => {
+// One writable round on a producer the relay opens itself.
+const producerOf = (w) => agentNames("sp", w.code, "0042").for("producer");
+const HX3_DONE = { handoff: "HX-003", next: "none", status: "completed" };
+const opening = (w, agent_status = "idle", over = {}) => listing([session(w, { name: producerOf(w), pane_id: "w1:p9", agent_status, ...over })]);
+const NOT_READY = failure("agent_not_ready", "agent needs attention");
+const TYPES = /^(?:agent prompt|agent send-keys|agent send-text|pane send-keys|pane send-text|pane run)\b/;
+const typed = (res) => res.calls.split("\n").filter((l) => TYPES.test(l));
+const notified = (res) => res.calls.split("\n").filter((l) => l.startsWith("notification show"));
+// How often the new session's screen was read before anything was typed.
+const readsBefore = (w, res) => {
+  const lines = res.calls.split("\n");
+  const first = lines.findIndex((l) => TYPES.test(l));
+  return lines.slice(0, first < 0 ? lines.length : first).filter((l) => l.startsWith(`agent read ${producerOf(w)} `)).length;
+};
+const SETTLED = 11; // readings a second apart that span the settling time
+
+function assertWentOn(w, res, { questionReads, titles }) {
+  assert.equal(res.status, 0, res.out);
+  assert.equal(typed(res).length, 1, res.calls);
+  assert.match(typed(res)[0], new RegExp(`^agent prompt ${producerOf(w)} `));
+  // The prompt follows the last reading that showed a question, and the settling time after it.
+  assert.ok(readsBefore(w, res) >= questionReads + SETTLED, `${readsBefore(w, res)} readings\n${res.calls}`);
+  assert.equal(notified(res).length, titles.length, res.calls);
+  titles.forEach((title, i) => {
+    assert.ok(notified(res)[i].includes("pane w1:p9"), notified(res)[i]);
+    assert.ok(notified(res)[i].includes(title), notified(res)[i]);
+  });
+  assert.doesNotMatch(res.out, /\/path\/to/); // the folder on the screen is not repeated
+  assert.equal(lockText(w), null);
+}
+
+for (const [name, host, title] of [
+  ["FOLDER", "Claude Code", "Trust this folder?"],
+  ["ADDED", "Claude Code", "Adding a new directory:"],
+  ["ADDED_TYPED", "Claude Code", "Adding a new directory:"],
+  ["DIRECTORY", "Grok", "Do you trust the contents of this directory?"],
+]) {
+  scenario(`a run waits while ${host} asks a question as it opens (${name}), and then sends the round once`, async (make) => {
+    const w = make({ external: false, task: { ...WRITABLE, host } });
+    const question = QUESTIONS[name];
+    const kind = host === "Grok" ? "grok" : "claude";
+    const res = await relay(w, {
+      agents: [],
+      opened: [opening(w, "idle", { agent: kind })],
+      screens: { [producerOf(w)]: [question, question, question, question, ORDINARY[kind]()] },
+      prompts: [becomes(w, HX3_DONE)],
+    });
+    assertWentOn(w, res, { questionReads: 4, titles: [title] });
+  });
+}
+
+scenario("a question that is drawn late, follows another one, or arrives as agent_not_ready is waited for too", async (make) => {
+  const clear = ORDINARY.claude();
+  const both = ["Trust this folder?", "Adding a new directory:"];
+  for (const [what, screens, questionReads, titles, starts] of [
+    ["late", [clear, clear, "", clear, clear, clear, clear, clear, ADDED, ADDED, clear], 10, [both[1]]],
+    ["with clear readings between", [FOLDER, FOLDER, clear, clear, clear, ADDED, ADDED, clear], 7, both],
+    ["with blank and failed readings between", [FOLDER, ...Array(12).fill(""), null, null, ADDED, clear], 16, both],
+    ["redrawn once text was typed", [ADDED, ADDED_TYPED, "", ADDED, clear], 4, [both[1]]],
+    ["first as agent_not_ready", [FOLDER, clear, ADDED, clear], 3, both, [NOT_READY]],
+  ]) {
+    const w = make({ task: WRITABLE });
+    const opened = starts ? [opening(w, "blocked"), opening(w)] : [opening(w)];
+    const res = await relay(w, { agents: [], opened, starts, screens: { [producerOf(w)]: screens }, prompts: [becomes(w, HX3_DONE)] });
+    try {
+      assertWentOn(w, res, { questionReads, titles });
+    } catch (e) {
+      e.message = `${what}: ${e.message}`;
+      throw e;
+    }
+  }
+
+  // herdr alone knows of a question: one the screen does not show is announced once.
+  const w = make({ task: WRITABLE });
+  const res = await relay(w, { agents: [], starts: [NOT_READY], opened: [opening(w, "unknown"), opening(w, "blocked"), opening(w)], screens: { [producerOf(w)]: clear }, prompts: [becomes(w, HX3_DONE)] });
+  assertWentOn(w, res, { questionReads: 2, titles: ["waits for your answer"] });
+});
+
+scenario("a fresh reviewer is waited for as well", async (make) => {
+  const w = make();
+  const name = agentNames("sp", w.code, "0042").for("reviewer");
+  const res = await relay(w, {
+    opened: [listing([session(w), session(w, { name, pane_id: "w1:p9" })])],
+    screens: { [name]: [ADDED, ORDINARY.claude()] },
+    prompts: [":", becomes(w, DONE)],
+  });
+  assert.equal(res.status, 0, res.out);
+  assert.equal(notified(res).length, 1);
+  assert.equal(typed(res).length, 2);
+});
+
+scenario("a session that ends after its question stops the run with nothing sent and no lock", async (make) => {
+  const other = (w) => listing([session(w, { name: "someone-else", pane_id: "w1:p5" })]);
+  for (const [what, over, title] of [
+    ["seen on the screen", (w) => ({ opened: [opening(w), opening(w), other(w)], screens: { [producerOf(w)]: [ADDED, ADDED, null] } }), 'asked "Adding a new directory:"'],
+    ["reported as agent_not_ready", (w) => ({ starts: [NOT_READY], opened: [opening(w, "blocked"), other(w)], screens: { [producerOf(w)]: [null] } }), "waited for an answer"],
+  ]) {
+    const w = make({ task: WRITABLE });
+    const res = await relay(w, { agents: [], ...over(w) });
+    assertStop(res, /ended while it was opening/);
+    assert.ok(res.out.includes(title) && res.out.includes("in pane w1:p9. Nothing was sent."), `${what}: ${res.out}`);
+    assert.match(res.out, /trust the folder, and run the same command again\.$/m);
+    assert.deepEqual(typed(res), []);
+    assert.equal(lockText(w), null);
+  }
+
+  // One look that misses the session is not its end, and neither is any before a question.
+  const w = make({ task: WRITABLE });
+  const res = await relay(w, {
+    agents: [],
+    opened: [other(w), other(w), other(w), opening(w), other(w), opening(w)],
+    screens: { [producerOf(w)]: [ORDINARY.claude(), ORDINARY.claude(), ORDINARY.claude(), ADDED, null, ADDED, ORDINARY.claude()] },
+    prompts: [becomes(w, HX3_DONE)],
+  });
+  assertWentOn(w, res, { questionReads: 6, titles: ["Adding a new directory:"] });
+
+  // herdr stops answering while the question is open.
+  const lost = make({ task: WRITABLE });
+  const down = await relay(lost, { agents: [], opened: [opening(lost), failure("server_down", "no server")], screens: { [producerOf(lost)]: ADDED } });
+  assertStop(down, /server_down: no server\. Nothing was sent/);
+  assert.deepEqual(typed(down), []);
+  assert.equal(lockText(lost), null);
+});
+
+scenario("a signal while a question is open stops the run as in every other wait", async (make) => {
+  const w = make({ task: WRITABLE });
+  fs.writeFileSync(path.join(w.bin, "sleep"), `#!/bin/sh\n: > "$FAKE_HERDR/sleeping"\n${HANG}\n`, { mode: 0o755 });
+  const run = start(w, { agents: [], opened: [opening(w)], screens: { [producerOf(w)]: ADDED } });
+  await until("the wait", () => fs.existsSync(path.join(w.fake, "sleeping")));
+  assert.notEqual(lockText(w), null);
+  const ended = await run.stop("SIGINT");
+  assert.equal(ended.code, 130, run.out);
+  assert.equal(run.out.match(/⏹/g).length, 1, run.out);
+  assert.doesNotMatch(run.out, /✋/);
+  assert.deepEqual(typed({ calls: callsOf(w) }), []);
+  assert.equal(lockText(w), null);
+});
+
+scenario("a screen that only quotes a question is prompted without a notification", async (make) => {
+  const w = make({ external: false, task: WRITABLE });
+  const res = await relay(w, { agents: [], opened: [opening(w)], screens: { [producerOf(w)]: ORDINARY.claude(FOLDER + ADDED + DIRECTORY) }, prompts: [becomes(w, HX3_DONE)] });
+  assertWentOn(w, res, { questionReads: 0, titles: [] });
+});
+
+scenario("--no-pane-guard reads no screen while a session opens, and still waits for agent_not_ready", async (make) => {
+  const args = ["--no-pane-guard"];
+  let w = make({ external: false, task: WRITABLE });
+  let res = await relay(w, { args, agents: [], opened: [opening(w)], screens: { [producerOf(w)]: ADDED }, prompts: [becomes(w, HX3_DONE)] });
+  assert.equal(res.status, 0, res.out);
+  assert.doesNotMatch(res.calls, /^agent read/m);
+  assert.deepEqual(notified(res), []);
+
+  w = make({ external: false, task: WRITABLE });
+  res = await relay(w, { args, agents: [], starts: [NOT_READY], opened: [opening(w, "blocked"), opening(w, "blocked"), opening(w)], prompts: [becomes(w, HX3_DONE)] });
+  assert.equal(res.status, 0, res.out);
+  assert.doesNotMatch(res.calls, /^agent read/m);
+  assert.equal(notified(res).length, 1);
+  assert.ok(res.calls.slice(0, res.calls.indexOf("agent prompt")).match(/^agent list/gm).length >= 2 + SETTLED, res.calls);
+});
+
+scenario("a prompt that never started points at the pane first, and names a question that is open there", async (make) => {
+  const stalled = raw(failure("agent_prompt_stalled", "no activity"));
+  for (const external of [true, false]) {
+    const w = make({ external, task: WRITABLE });
+    const quiet = await relay(w, { prompts: [stalled], waits: [TIMEOUT], screens: { [session(w).name]: ORDINARY.claude() } });
+    assertStop(quiet, /never started working on the prompt within 120 s\. Read pane w1:p2: a question may be open there, .*Only if the pane is idle and shows neither, check that "\/spartan" is how this host invokes Spartan/);
+    if (external) assert.ok(quiet.out.includes(`invokes Spartan. The run lock ${lockOf(w)} stays in place`), quiet.out);
+    else assert.match(quiet.out, /invokes Spartan$/m); // nothing follows, so nothing is added
+    if (external) fs.rmSync(lockOf(w));
+
+    // The question is drawn only after the relay has stopped looking for a dropped Enter.
+    const held = `${"▄".repeat(40)}\n  [Pasted text #1 +6 lines]\n${"▀".repeat(40)}\n`;
+    const asked = await relay(w, { prompts: [stalled], waits: [TIMEOUT], screens: { [session(w).name]: [ORDINARY.claude(), held, held, held, FOLDER] } });
+    assertStop(asked, /HX-003's prompt went to .*that pane now has a choice open: "Trust this folder\?"/);
+    assert.doesNotMatch(asked.out, /invokes Spartan/);
+    assert.equal(asked.calls.match(/^agent send-keys/gm).length, 3);
+    assert.equal(notified(asked).length, 1);
+    if (external) assert.match(asked.out, /--no-pane-guard\. The run lock/);
+  }
+});
+
+scenario("a disk without hard links stops the run before any agent opens", async (make) => {
+  const w = make({ task: WRITABLE });
+  const preload = path.join(w.dir, "no-links.cjs");
+  fs.writeFileSync(preload, `require("node:fs").linkSync = () => { throw Object.assign(new Error("ENOTSUP: operation not supported on socket, link"), { code: "ENOTSUP" }); };\n`);
+  w.env = { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
+  const res = await relay(w, { agents: [] });
+  assertRefused(res, /its file system has no hard links \(ENOTSUP\), as on ExFAT and FAT disks/);
+  assert.match(res.out, /Keep the repository that holds the operational root on a disk that has them/);
+  assert.doesNotMatch(res.out, /not supported on socket/);
+  assert.deepEqual(fs.readdirSync(path.dirname(lockOf(w))), []);
+});
+
+describe("tasks kept outside the checkout, the run lock, and sessions that ask a question as they open", { concurrency: 4 }, () => {
   for (const [name, body] of scenarios) test(name, body);
 });

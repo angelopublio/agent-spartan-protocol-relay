@@ -143,6 +143,50 @@ function codexDialog(screen) {
   return numberedChoice(screen);
 }
 
+// The questions a host asks while it opens: whether a folder is trusted. Their options carry no
+// numbers, so `numberedChoice` does not see them, and herdr can report the session idle while
+// one is open. Each reader is anchored to the bottom of the screen: the question's own last
+// lines have to be the last thing drawn. An input box or a footer below them means the words
+// are transcript, such as an agent quoting the question.
+//
+// The title is always one of the fixed headings here, never a line taken from the screen,
+// because the lines around it hold the folder's path.
+const YES_NO_RE = /^\s*([❯›▸▶→]\s*)?(Yes|No)\b/;
+const FOOTER_LINES = 8; // how many lines a footer can wrap over in a narrow pane
+
+// Compared without white space, so it does not matter where a narrow pane wrapped the footer.
+// The second one is what the first becomes once text was typed over the question.
+const CLAUDE_FOOTERS = [/^entertoconfirm·escto(?:exit|cancel)$/i, /^toaddit,press[^─━│]{1,240}·esctoexit$/i];
+const CLAUDE_HEADINGS = ["Trust this folder?", "Adding a new directory:"];
+const HEADING_LINES = 30;
+
+function claudeQuestion(screen) {
+  const lines = tail(screen, SCREEN_LINES);
+  for (let n = 1; n <= FOOTER_LINES && n + 2 <= lines.length; n++) {
+    const footer = lines.slice(-n).join("").replace(/\s+/g, "");
+    if (!CLAUDE_FOOTERS.some((re) => re.test(footer))) continue;
+    const at = lines.length - n - 2;
+    const options = lines.slice(at, at + 2).map((l) => l.match(YES_NO_RE));
+    if (options.some((o) => !o) || options[0][2] === options[1][2]) return null;
+    if (options.filter((o) => o[1]).length !== 1) return null;
+    const heading = lines.slice(Math.max(0, at - HEADING_LINES), at).map((l) => l.trim()).findLast((l) => CLAUDE_HEADINGS.includes(l));
+    return { title: heading || "a question to answer with Yes or No", options: lines.slice(at, at + 2).map((l) => l.trim()) };
+  }
+  return null;
+}
+
+const GROK_HEADING = "Do you trust the contents of this directory?";
+const GROK_QUESTION_LINES = 8; // the heading and the path, which can both wrap
+
+function grokQuestion(screen) {
+  const lines = tail(screen).map((l) => l.trim());
+  if (/^Grok Build\s+\d+(?:\.\d+)+(?:\s+\[[\w.-]+\])?$/.test(lines.at(-1) || "")) lines.pop();
+  if (!/^Yes, proceed\s+y$/.test(lines.at(-2) || "") || !/^No, quit\s+n$/.test(lines.at(-1) || "")) return null;
+  const above = lines.slice(0, -2).slice(-GROK_QUESTION_LINES).join("").replace(/\s+/g, "");
+  if (!above.includes(GROK_HEADING.replace(/\s+/g, ""))) return null;
+  return { title: GROK_HEADING, options: lines.slice(-2) };
+}
+
 // A host can drop the Enter that should submit a pasted prompt, leaving the prompt in its
 // input box: collapsed into a placeholder such as Cursor's "[Pasted text #3 +6 lines]", or
 // shown in full. Cursor draws the input box between a line of ▄ and a line of ▀; an idle box
@@ -208,11 +252,14 @@ export const HOST_SCREENS = {
   // Codex: the usage-limit dialog that this guard exists for, and a labelled model line in
   // its session header and its /status output.
   codex: { ...GENERIC, dialog: codexDialog, model: labelledModel },
-  // Claude Code: numbered permission and trust choices, which the generic shape covers. No
-  // model line is read: its footer does not label one in a shape worth betting a stop on.
-  claude: { ...GENERIC },
+  // Claude Code: its two questions about trusting a folder, and numbered permission choices,
+  // which the generic shape covers. No model line is read: its footer does not label one in a
+  // shape worth betting a stop on.
+  claude: { ...GENERIC, dialog: (screen) => claudeQuestion(screen) || numberedChoice(screen) },
   // Cursor: numbered choices, plus the input box whose dropped Enter `hasPendingPaste` finds.
   cursor: { ...GENERIC },
+  // Grok: its question about trusting a directory, plus numbered choices.
+  grok: { ...GENERIC, dialog: (screen) => grokQuestion(screen) || numberedChoice(screen) },
 };
 
 export function hostScreen(kind) {
@@ -255,6 +302,17 @@ export function screenGuard({ kind, screen, model = null }) {
   if (!sameModel(model, onScreen)) return { reason: "model", says: redact(onScreen), wanted: model };
   if (host.pendingPrompt(screen)) return { reason: "input", says: null };
   return null;
+}
+
+// The one line a question asked by a session that is still opening is announced with. `title` is
+// null when the multiplexer says the session waits and the screen shows nothing recognised.
+export function startupNotice({ agent, title }) {
+  return `${agent.name} (${agent.host}, pane ${agent.pane}) ${title ? `asks "${title}"` : "waits for your answer"} while it opens. Answer it in that pane; nothing is typed until then, and the relay goes on by itself`;
+}
+
+// The stop line for a session that ended while such a question was open.
+export function startupEnded({ agent, title }) {
+  return `${agent.host} session ${agent.name} ended while it was opening, after it ${title ? `asked "${title}"` : "waited for an answer"} in pane ${agent.pane}. Nothing was sent. If you want it to work in that folder, start the host there once, trust the folder, and run the same command again.`;
 }
 
 // The one line a refusal is announced with, for a human who is not watching the relay pane.

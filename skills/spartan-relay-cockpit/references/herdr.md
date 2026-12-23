@@ -26,6 +26,12 @@ if [ -z "$P" ]; then
 fi
 A=$(cd <repo> && spartan-relay agent-name NNNN owner)
 herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --model <model> --effort <effort>
+herdr agent read "$A" --source recent --lines 40; sleep 10; herdr agent read "$A" --source recent --lines 40
+```
+
+Read both screens before you prompt. herdr can report `idle` while the host asks a question, and a prompt typed over it is lost or answers it. Claude Code asks `Trust this folder?`, and with `--add-dir` also `Adding a new directory:`; Grok asks `Do you trust the contents of this directory?`. `agent_not_ready` from `herdr agent start` usually means the same. If a question is open, send nothing to that pane, name the pane and the question to the human, and read the screen twice again once they have answered. When neither screen shows one:
+
+```sh
 herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ..."
 ```
 
@@ -34,6 +40,7 @@ When `spartan-relay ops-root` prints a folder other than the checkout, the plann
 ```sh
 OPS=$(cd <repo> && spartan-relay ops-root)
 herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --add-dir "$OPS" --model <model> --effort <effort>
+# read the screen twice, as above, before the prompt
 herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ...
 
 Paths under \`spartan/\` and \`.spartan-relay/\` are relative to the operational root: \`$OPS\`."
@@ -67,6 +74,8 @@ herdr pane read <relay-pane> --source recent-unwrapped --lines 300
 The sentinel is in a zsh `always` block, not after a `;`, because the relay has to be stoppable. An interactive zsh that takes SIGINT abandons the rest of a `;` list, so `spartan-relay …; echo …` prints no sentinel after a `C-c` and a wait on that sentinel alone never ends. An `always` block runs anyway: `{ sleep 30 } always { echo "ALWAYS-EXIT-$?" }` prints `^CALWAYS-EXIT-130`. Verify this in an interactive pane only; a non-interactive zsh handles SIGINT differently, so a script proves nothing about it either way.
 
 When the operational root is not the checkout, keep `cd <repo>` and give the task's absolute path, `<ops-root>/spartan/tasks/NNNN-slug.md`.
+
+`⏸` means that an agent waits for the human. When it names a session that `asks` something or `waits for your answer` while it opens, tell the human the pane and the question. The relay continues on its own after the answer, so do not rerun it. That `⏸` stays in the scrollback and would match at once, so make the next wait look for `has no question open any more`, the sentinel or `⏹` instead.
 
 Use a fresh sentinel each run: an old one stays in the scrollback and would match at once. Run the wait in the background so the cockpit stays responsive.
 

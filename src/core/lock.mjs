@@ -111,6 +111,18 @@ function held(file, content) {
   };
 }
 
+// What a file system without hard links answers to `link`. Linux uses EPERM for it.
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM"]);
+
+function linkLock(temp, file) {
+  try {
+    fs.linkSync(temp, file);
+  } catch (e) {
+    if (!NO_HARD_LINKS.has(e.code)) throw e;
+    throw new Stop(`could not create the run lock ${file}: its file system has no hard links (${e.code}), as on ExFAT and FAT disks, and the lock needs them. Keep the repository that holds the operational root on a disk that has them, then run the same command again.`);
+  }
+}
+
 function fresh(owner) {
   return { token: crypto.randomUUID(), ...owner, pid: process.pid, startedAt: new Date().toISOString(), round: null };
 }
@@ -122,10 +134,11 @@ export function createLock(file, owner) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     return placed(file, content, (temp) => {
-      fs.linkSync(temp, file);
+      linkLock(temp, file);
       return held(file, content);
     });
   } catch (e) {
+    if (e instanceof Stop) throw e;
     if (e.code === "EEXIST") return null;
     throw new Stop(`could not create the run lock ${file}: ${e.message}`);
   }
