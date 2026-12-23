@@ -635,6 +635,14 @@ test("accessArgs grants the other folder only to the combinations known to work"
   }
 });
 
+test("accessArgs lets Grok review with no extra argument, and a refusal lists every supported combination", () => {
+  assert.deepEqual(accessArgs({ host: "Grok", kind: "grok", mode: "reviewer", opsRoot: "/ops" }), []);
+  assert.throws(
+    () => accessArgs({ host: "Grok", kind: "grok", mode: "producer", opsRoot: "/ops" }),
+    (e) => e instanceof Stop && e.message.includes(" Supported: Claude Code as producer or reviewer, and Codex or Grok as reviewer. "),
+  );
+});
+
 test("a capture is found for its handoff in any phase, and a numbered name counts for none", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-test-"));
   try {

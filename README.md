@@ -187,7 +187,8 @@ When the two roots differ, these hosts are supported, and any other host or role
 | --- | --- | --- |
 | Claude Code | yes, started with `--add-dir <operational root>` | yes, started with `--add-dir <operational root>` |
 | Codex | no | yes, needs no extra flag |
-| Cursor, Grok | no | no |
+| Grok | no | yes, needs no extra flag |
+| Cursor | no | no |
 
 Each prompt also gains one line saying that paths under `spartan/` and `.spartan-relay/` are relative to the operational root. A session the relay adopts must report a working directory whose Git top level is the code root; one in another checkout, in a repository nested inside this one, or with no reported directory stops the run. The relay cannot see which folders that session was given, so start your planner with the flag yourself:
 
@@ -200,7 +201,7 @@ As observed with Claude Code 2.1.356, a session started with `--add-dir` for a f
 - **"Your answer holds for this session"** means that the question returns in every new session, so in every review. Start `claude` once in the operational root and trust the folder there, and later sessions do not ask. That trust covers the whole repository, not only one project's folder.
 - **`No, start without it`** does not end the session. It leaves the session without the task folder, and the relay cannot tell which answer you gave: the run goes on, and the round then stops at a permission prompt or cannot read the task.
 
-**Not yet suitable for confidential client work.** A read-only reviewer cannot write, but it can read files outside the project, including other projects' folders in the same private repository. The relay does not limit that.
+**Not yet suitable for confidential client work.** A read-only reviewer cannot write, but it can read files outside the project, including other projects' folders in the same private repository. The relay does not limit that. A Grok reviewer cannot write the project either, but it can read files anywhere you can, and on macOS its network is limited through proxy settings, not blocked: a program that ignores those settings still connects.
 
 ### The run lock
 
@@ -343,9 +344,9 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 | Claude Code | `claude` | `/spartan` | `--permission-mode acceptEdits` | `--permission-mode dontAsk`, only `Read`, `Grep`, `Glob` and read-only `git` allowed, editing and web tools disallowed |
 | Codex | `codex` | `$spartan` | `--sandbox workspace-write --ask-for-approval on-request` | `--sandbox read-only --ask-for-approval never` |
 | Cursor | `cursor` | `/spartan` | `--sandbox enabled` | `--mode plan --sandbox enabled` |
-| Grok | `grok` | `/spartan` | none | `--sandbox strict` |
+| Grok | `grok` | `/spartan` | none | `--sandbox read-only` |
 
-Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/.spartan-relay/hosts.json` (that repository only; it wins) to change launch flags or the invocation token. See `examples/hosts.example.json`. Each field you set replaces that host's default field, so a reviewer override must keep its read-only flags. Model and effort belong in `AGENTS.md`. Credentials belong nowhere in these files.
+Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/.spartan-relay/hosts.json` (that repository only; it wins) to change launch flags or the invocation token. See `examples/hosts.example.json`. Each field you set replaces that host's default field, so a reviewer override must keep its read-only flags. When the tasks are [in another folder](#keep-the-tasks-in-another-folder), it must also leave the reviewer able to read the operational root, which Grok's `--sandbox strict` does not; the relay does not check this. Model and effort belong in `AGENTS.md`. Credentials belong nowhere in these files.
 
 ## Guarantees and limits
 

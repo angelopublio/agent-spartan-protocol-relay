@@ -711,7 +711,7 @@ scenario("a host that cannot reach the other folder is refused by name", async (
   const w = make();
   for (const [task, says] of [
     [{ host: "Cursor" }, /Cursor as reviewer is not supported/],
-    [{ host: "Grok" }, /Grok as reviewer is not supported/],
+    [{ ...WRITABLE, host: "Grok" }, /Grok as producer is not supported/],
     [{ ...WRITABLE, host: "Codex" }, /Codex as producer is not supported/],
     [{ ...WRITABLE, host: "Cursor" }, /Cursor as producer is not supported/],
   ]) {
@@ -727,6 +727,59 @@ scenario("a host that cannot reach the other folder is refused by name", async (
   assert.equal(res.status, 0, res.out);
   assert.match(res.calls, /^agent start .*--kind codex/m);
   assert.doesNotMatch(res.calls, /--add-dir/);
+});
+
+// Binds roles to Grok in the checkout's own AGENTS.md.
+function bindGrok(w, ...bindings) {
+  const rows = bindings.map((b) => `| ${b} | Grok | personal | grok-model | high |\n`).join("");
+  fs.writeFileSync(path.join(w.code, "AGENTS.md"), `# R\n\n## Agent hosts\n\n| Binding | Host | Client context | Model | Effort |\n| --- | --- | --- | --- | --- |\n${rows}`);
+  git(w.code, "add", "AGENTS.md");
+  git(w.code, "commit", "-m", "bind");
+}
+const launchOf = (res) => res.calls.match(/^agent start .*$/m)?.[0] || "";
+
+scenario("Grok reviews from the checkout, read-only and with no folder argument, when the tasks are elsewhere", async (make) => {
+  const w = make();
+  bindGrok(w, "reviewer.implementation", "arbiter.implementation");
+  const flags = "--sandbox read-only -m grok-model --reasoning-effort high";
+
+  for (const role of ["reviewer", "arbiter"]) {
+    fs.writeFileSync(w.task, taskText({ role, host: "Grok" }));
+    const dry = await relay(w, { args: ["--dry-run"] });
+    assert.equal(dry.status, 0, dry.out);
+    assert.match(dry.out, new RegExp(`^.*launch: herdr agent start sp-\\w+-0042-${role} --kind grok --pane <new> -- ${flags}$`, "m"));
+  }
+
+  // The same host is still not adopted as the producer.
+  fs.writeFileSync(w.task, taskText({ host: "Grok" }));
+  assertRefused(await relay(w, { agents: [session(w, { agent: "grok" })] }), /Grok as producer is not supported/);
+
+  const res = await relay(w, { prompts: [":", becomes(w, DONE)] });
+  assert.equal(res.status, 0, res.out);
+  assert.match(res.calls, new RegExp(`^tab create .*--cwd ${w.code} `, "m"));
+  assert.match(launchOf(res), /^agent start sp-\w+-0042-reviewer --kind grok /);
+  assert.equal(launchOf(res).split(" -- ")[1], flags);
+  assert.deepEqual(captureNames(w), [COUNTED]);
+  assert.equal(fs.readFileSync(path.join(w.captures, COUNTED), "utf8").trim(), answer("APPROVED").trim());
+  const prompts = res.calls.split(/^(?=agent )/m).filter((c) => c.startsWith("agent prompt"));
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1].startsWith(`agent prompt ${session(w).name} `), prompts[1]);
+  assert.match(prompts[1], new RegExp(`output is in \`\\.spartan-relay/0042/${COUNTED}\``));
+  assert.equal(git(w.code, "status", "--porcelain", "--ignored"), "");
+});
+
+scenario("Grok's reviewer is read-only with nothing configured, and the repository's hosts.json replaces its flags", async (make) => {
+  for (const [override, flags] of [[null, "--sandbox read-only"], [["--sandbox", "custom"], "--sandbox custom"]]) {
+    const w = make({ external: false, task: { host: "Grok" } });
+    if (override) {
+      fs.mkdirSync(path.join(w.code, ".spartan-relay"), { recursive: true });
+      fs.writeFileSync(path.join(w.code, ".spartan-relay", "hosts.json"), JSON.stringify({ Grok: { reviewer: override } }));
+    }
+    const res = await relay(w, { prompts: [":", becomes(w, DONE)] });
+    assert.equal(res.status, 0, res.out);
+    assert.match(launchOf(res), / --kind grok /);
+    assert.equal(launchOf(res).split(" -- ")[1], flags);
+  }
 });
 
 scenario("the herdr action runs the task it finds in the operational root", async (make) => {
