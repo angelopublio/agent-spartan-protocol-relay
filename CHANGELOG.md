@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.4...v0.2.0) (2026-12-23)
+
+
+### Features
+
+* **doctor:** show which folders a bound host does not trust yet ([76d7dbd](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/76d7dbdbebae8f1c77f2187164afe0dcd5ac7a07))
+* keep tasks in a separate operational root ([fd92005](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/fd92005e6a506ec3356519c9373aaa2f21d67031))
+* keep tasks in a separate operational root ([ce8bcc5](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/ce8bcc5353fe903cca8a415c16953c245797652b))
+
+
+### Bug Fixes
+
+* **relay:** refuse to type a round into a host's open dialog ([4708680](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/47086802ced35e894a863fb63cbc5e09847c9781))
+* **relay:** wait for a question a host asks while it opens ([7b8dd98](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/7b8dd98a2f48351ec7b10241edb7f7c0d077b822))
+
 ## [0.1.4](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.3...v0.1.4) (2026-11-28)
 
 
