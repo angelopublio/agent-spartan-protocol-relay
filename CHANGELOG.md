@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.2.0...v0.3.0) (2026-12-23)
+
+
+### Features
+
+* support Grok as reviewer with separate folders ([b13e377](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/b13e377f6c231d980d39a28a78e09ec7e412f761))
+
+
+### Bug Fixes
+
+* **hosts:** start Grok reviewers with a read-only sandbox ([042ae9f](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/042ae9fc6f79d32935602df3a6eaced823c09d64))
+
 ## [0.2.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.1.4...v0.2.0) (2026-12-23)
 
 
