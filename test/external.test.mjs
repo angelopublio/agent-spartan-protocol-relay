@@ -25,6 +25,9 @@ const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 const REVIEW = "HX-002";
 const COUNTED = `${REVIEW}-implementation-review.txt`;
 const HANG = "exec /bin/sleep 30";
+// A prompt that hangs, and leaves its mark only once it is being answered: from then on `script`
+// may replace the folder it was read from.
+const PROMPTED_HANG = `: > "$F/prompted"; ${HANG}`;
 const TIMEOUT = `printf '{"error":{"code":"timeout","message":"timed out"}}\\n'; exit 1`;
 const answer = (verdict) => `The review.\nOne.\nTwo.\nThree.\nFour.\nSPARTAN-VERDICT: ${verdict}\n`;
 const DIALOG = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
@@ -87,7 +90,7 @@ case "$1 $2" in
   "agent start") : > "$F/started"; series start ;;
   "agent get") series get ;;
   "agent wait") series wait ;;
-  "agent prompt") : > "$F/prompted"; series prompt ;;
+  "agent prompt") series prompt ;;
   "pane close") series close ;;
   "agent read")
     case "$*" in
@@ -354,7 +357,7 @@ for (const [what, external] of [["another repository", true], ["the main checkou
       git(w.code, "worktree", "add", worktree);
       const [first, second] = mainFirst ? [w.code, worktree] : [worktree, w.code];
       const agents = [session(w, { checkout: first }), session(w, { checkout: second, pane_id: "w1:p3" })];
-      const run = start(w, { cwd: first, agents, prompts: [raw(HANG)] });
+      const run = start(w, { cwd: first, agents, prompts: [raw(PROMPTED_HANG)] });
       await until("the first run's prompt", () => fs.existsSync(path.join(w.fake, "prompted")));
       const before = lockText(w);
       const res = await relay(w, { cwd: second, agents });
@@ -382,7 +385,7 @@ scenario("two projects in one repository run the same task number without touchi
   fs.writeFileSync(b.task, taskText());
   git(code, "config", "--local", "spartan.opsRoot", ops);
 
-  start(w, { prompts: [raw(HANG)] });
+  start(w, { prompts: [raw(PROMPTED_HANG)] });
   await until("the first project's prompt", () => fs.existsSync(path.join(w.fake, "prompted")));
   const held = lockText(w);
   const res = await relay(b, { prompts: [":", becomes(b, DONE)] });
@@ -467,7 +470,7 @@ scenario("an adopted producer has to work in this checkout, however it is found"
 scenario("a run that ended while its producer works is not followed by another prompt", async (make) => {
   for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"]) {
     const w = make({ task: WRITABLE });
-    const run = start(w, { prompts: [raw(HANG)] });
+    const run = start(w, { prompts: [raw(PROMPTED_HANG)] });
     await until("the prompt", () => fs.existsSync(path.join(w.fake, "prompted")));
     const ended = await run.stop(signal);
     assert.deepEqual(roundOf(w), { id: "HX-003", role: "implementer", readOnly: false, persists: false, capture: null, agent: session(w).name, pane: "w1:p2" });
