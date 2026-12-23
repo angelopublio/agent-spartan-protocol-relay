@@ -15,6 +15,7 @@ Supported backend: [herdr](https://herdr.dev).
 | `src/adapters/herdr/` | Every herdr call: panes, agents, prompts, waits, output. |
 | `adapters/herdr/` | The herdr plugin: actions to open a repository's workspace, run the relay, open a cockpit pane, and install the Cursor detection fix. |
 | `skills/spartan-relay-cockpit/` | An agent skill for the cockpit: the assistant session that conducts tasks with the relay and calls you only for decisions. |
+| `docs/configure-a-project.md` | How to configure a project: hosts, accounts, where its tasks are, and what the cockpit may do. |
 | `examples/hosts.example.json` | Optional launch flags and Spartan invocation token per host. |
 | `examples/agent-profiles/` | Optional wrappers that pick a different account per repository. |
 
@@ -30,7 +31,7 @@ npx github:angelopublio/agent-spartan-protocol-relay setup
 
 Or ask your coding agent: *"Install agent-spartan-protocol-relay following https://github.com/angelopublio/agent-spartan-protocol-relay/blob/main/docs/agent-install.md"*
 
-`setup` checks the prerequisites and installs what is missing, asking before each step: the `spartan-relay` command, the [Agent Spartan Protocol](https://github.com/angelopublio/agent-spartan-protocol) skill, the herdr plugin, the cockpit skill, and, if you use Cursor, its detection fix. It never replaces something already installed. It ends with `spartan-relay doctor`, which you can run any time to see what is ready and what is missing. For each skill, doctor checks that the files `SKILL.md` references by a relative path are beside it, and it reports a second installation of the same skill under that host's skill folder, including one nested below the folder, and which copy is incomplete. Inside a repository it also shows which bound hosts do not [trust its folders](#trust-the-folders-beforehand) yet.
+`setup` checks the prerequisites and installs what is missing, asking before each step: the `spartan-relay` command, the [Agent Spartan Protocol](https://github.com/angelopublio/agent-spartan-protocol) skill, the herdr plugin, the cockpit skill, and, if you use Cursor, its detection fix. It never replaces something already installed. It ends with `spartan-relay doctor`, which you can run any time to see what is ready and what is missing. For each skill, doctor checks that the files `SKILL.md` references by a relative path are beside it, and it reports a second installation of the same skill under that host's skill folder, including one nested below the folder, and which copy is incomplete. Inside a repository it also shows which bound hosts do not [trust its folders](#trust-the-folders-beforehand) yet, whether `AGENTS.md` and your settings agree about where the tasks are, and which task files are not committed, not pushed, ignored by Git, or in a repository without a remote. Those last rows are information: they start with `•` and do not change the exit code. For them `doctor` does not contact the remote, so "not pushed" is as your copy last knew it.
 
 ### Manual installation
 
@@ -47,6 +48,8 @@ If you bind Cursor, run the plugin action **Spartan: install Cursor detection fi
 If different repositories sign in with different accounts, see the optional [account wrappers](examples/agent-profiles/README.md); the relay works with them and does not need them.
 
 ## Set up a repository
+
+[Configure a project](docs/configure-a-project.md) explains every value below, with examples, and how to set up a second machine.
 
 1. Add `.spartan-relay/` to `.gitignore`. Review captures and the optional repository-local `hosts.json` live there. To keep tasks and captures out of this repository altogether, see [Keep the tasks in another folder](#keep-the-tasks-in-another-folder).
 
@@ -65,16 +68,13 @@ If different repositories sign in with different accounts, see the optional [acc
    | arbiter.implementation | Claude Code | personal | claude-opus-5 | high |
    ```
 
-   - `Binding` is one of `planner`, `reviewer.plan`, `implementer`, `reviewer.implementation`, `arbiter.plan`, `arbiter.implementation`.
-   - `Host` is `Claude Code`, `Codex`, `Cursor` or `Grok`.
-   - `Client context` is an account alias for wrappers that choose an account per repository. The relay does not read it.
-   - `Model` is the identifier the CLI accepts. `Effort` is `low`, `medium`, `high`, `max` or `none`.
+   [`## Agent hosts`](docs/configure-a-project.md#the-agent-hosts-table) lists what each column takes, and what happens to a role without a row.
 
-   A role without a row follows the handoff's `- Host:` line and the CLI's default model. When the table and the handoff name different hosts, the table wins and the relay says so.
+3. Add a `## Spartan tasks` section to `AGENTS.md`. It says whether the tasks are in this repository or in another one, and what the [cockpit](#with-a-cockpit) may commit, push, open or merge without asking you. Without it, the cockpit asks each time. [`## Spartan tasks`](docs/configure-a-project.md#the-spartan-tasks-section) has two examples ready to copy.
 
-3. Grant the relay its authority in `AGENTS.md`, in your own words: which runs a human starts, how many review cycles a phase may take, that reviews run in fresh read-only sessions, and that commit, push and merge stay with the human.
+4. State the relay's authority in `AGENTS.md`, in your own words: which runs a human starts, how many review cycles a phase may take, and that reviews run in fresh read-only sessions. Leave commit, push, pull request and merge to the `## Spartan tasks` table, so that the two cannot disagree. The relay itself does none of them.
 
-4. Run `spartan-relay doctor` in the repository, and settle the folders a bound host does not trust yet. See the next section.
+5. Run `spartan-relay doctor` in the repository, and settle the folders a bound host does not trust yet. See the next section.
 
 ### Trust the folders beforehand
 
@@ -153,11 +153,11 @@ The relay then works on its own:
 - When an agent stops for an approval or a question, herdr notifies you. Answer in that pane and the relay continues. That includes a question a new session asks while it opens, such as whether you trust the folder.
 - A session the relay opens gets its prompt about ten seconds after it is ready, because a host can draw such a question a moment late.
 
-When the task completes, review the diff and commit it yourself.
+When the task completes, review the diff and commit it yourself, together with the task file. When the tasks are in another repository, the task file is a commit of its own there, and it has no backup until you push it. With a cockpit, the cockpit does this as your `AGENTS.md` allows.
 
 ### With a cockpit
 
-The `spartan-relay-cockpit` skill turns an agent session in the `cockpit` pane into your assistant for the whole task: it starts the planner, runs and watches the relay, verifies what the agents deliver, and calls you only for a blocked task, a step only you can take, or a decision. Ask it, for example: *"use spartan-relay-cockpit to take task 0005 to completion"*. One cockpit serves one workspace and one account context.
+The `spartan-relay-cockpit` skill turns an agent session in the `cockpit` pane into your assistant for the whole task: it starts the planner, runs and watches the relay, verifies what the agents deliver, and calls you only for a blocked task, a step only you can take, or a decision. Before a task it looks for work that an earlier one left uncommitted, and at the end it commits and pushes what [`## Spartan tasks`](docs/configure-a-project.md#the-spartan-tasks-section) allows and asks about the rest. Ask it, for example: *"use spartan-relay-cockpit to take task 0005 to completion"*. One cockpit serves one workspace and one account context.
 
 ## Keep the tasks in another folder
 
@@ -166,7 +166,7 @@ A repository can keep its task files and review captures somewhere else, for exa
 - The **code root** is the checkout you run the command in. The agents work there, and `AGENTS.md`, `hosts.json` and the agent names come from it.
 - The **operational root** is the folder that holds `spartan/` and `.spartan-relay/NNNN/`, with the same relative paths as always. The task, its captures and the review count come from it.
 
-Set it in the code repository, and check it:
+Set it in the code repository, write `Storage: external` in its `AGENTS.md` when the folder is in another repository, and check it. [Configure a project](docs/configure-a-project.md#spartanopsroot) has every combination of the two, and how to remove the setting.
 
 ```sh
 git config --local spartan.opsRoot /path/to/private-repo/project-a
@@ -174,12 +174,12 @@ spartan-relay ops-root        # prints the operational root
 spartan-relay "$(spartan-relay ops-root)/spartan/tasks/NNNN-slug.md"
 ```
 
-The folder has to exist inside a Git repository; it does not have to be that repository's top level. `ops-root` prints the configured folder, or the checkout itself when nothing is configured and it has `spartan/tasks/`. Otherwise it prints why on stderr and exits 2. A run follows the same rules, and a setting that is not valid stops it: the relay never falls back to the checkout.
+The folder has to exist inside a Git repository; it does not have to be that repository's top level. `ops-root` prints the configured folder, or the checkout itself when nothing is configured and it has `spartan/tasks/`. Otherwise it prints why on stderr and exits 2. A run follows the same rules. A setting that is not valid, or that disagrees with `Storage`, stops it: the relay never falls back to the checkout.
 
 - **Configure every repository that runs those tasks**, including the one that holds them if you ever start a run there. The setting is local to a repository, and the [run lock](#the-run-lock) applies only where it is set.
 - **A task in a subfolder needs the setting too.** If a task sits under a subfolder's own `spartan/tasks/`, set `spartan.opsRoot` to that subfolder, even though it is in the same repository. Without it the run stops, because the task is not under the checkout's own `spartan/tasks/`.
 - **Linked worktrees inherit the setting.** Start the run inside the worktree and its agents work there. A git-ignored `.spartan-relay/hosts.json` is not inherited: it belongs to one checkout, so copy it or use `~/.config/spartan-relay/hosts.json`.
-- **Captures must be git-ignored only where they would lie inside the code root.** Elsewhere, version them or ignore them as you prefer. The relay never commits or pushes the operational repository.
+- **Captures must be git-ignored only where they would lie inside the code root.** Elsewhere, version them or ignore them as you prefer. The relay never commits or pushes, in either repository.
 
 When the two roots differ, these hosts are supported, and any other host or role stops the run by name:
 
@@ -307,7 +307,7 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 
 | Message | What to do |
 | --- | --- |
-| `task completed` | Review the diff and commit. |
+| `task completed` | Review the diff and commit it, with the task file. When the tasks are in another repository, commit and push the task file there. |
 | `task is blocked` / `next role is human-operator` | Read the task file's blockers and next action, and decide. |
 | `handoff identifiers disagree` / `roles disagree` / `not a Spartan handoff identifier` | The last round wrote an inconsistent envelope, or an identifier outside the protocol's `HX-NNN` format. Ask that host to regenerate the whole `## Next Handoff`. |
 | `no SPARTAN-VERDICT line found` | Read the reviewer's pane. Rerun if it simply forgot the final line. |
@@ -318,6 +318,7 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 | `did not adopt` | The producer finished without recording the verdict. Read its pane and have it record the capture the message names, then rerun. |
 | `already has a captured verdict` | See [A recorded verdict is never overwritten](#a-recorded-verdict-is-never-overwritten). |
 | `spartan.opsRoot is …` / `has N values` / `is not set` / `is not directly under` | The operational root is not valid, or the task is not in its `spartan/tasks/`. The message says how to set it. See [Keep the tasks in another folder](#keep-the-tasks-in-another-folder). |
+| `AGENTS.md says "Storage: …"` | `Storage` has a value that is not valid, or it and `spartan.opsRoot` disagree about where the tasks are. The message names the ways to settle it. See [Configure a project](docs/configure-a-project.md#spartanopsroot). |
 | `is not supported while the tasks are kept outside the checkout` | Bind a supported host for that role, or keep the tasks in the checkout. |
 | `the producer session … works in …` / `reports no working directory` | The session belongs to another checkout. Start the producer in this one, or name another with `--producer`. |
 | `this task is locked by …` / `by a run that ended before the round was back` | See [The run lock](#the-run-lock). |
@@ -351,7 +352,8 @@ Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/
 ## Guarantees and limits
 
 - The relay never edits a task file, never decides a verdict, and stops at every ambiguity.
-- It never answers a host's dialog. A choice drawn over an input box is the human's to answer, not least because the one Codex draws near its usage limit decides which model the next round runs on, and a question about trusting a folder decides what may run on your machine.
+- The relay never commits, pushes, opens a pull request or merges. The cockpit does, within what your `AGENTS.md` or you allow.
+- The relay never answers a host's dialog. A choice drawn over an input box is the human's to answer, not least because the one Codex draws near its usage limit decides which model the next round runs on, and a question about trusting a folder decides what may run on your machine.
 - Reviewers are read-only through each CLI's own flags plus a before-and-after comparison of the working tree, the commit `HEAD` points to, the task file and the task's captures; a change stops the run. What a reviewer may read is not limited.
 - A captured verdict is never overwritten, and a handoff that has one is not reviewed again until you say so.
 - The verdict is read from the reviewer's terminal output (`SPARTAN-VERDICT: …` on the last line), not forced through a schema.
@@ -366,7 +368,7 @@ Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/
 The relay reads the same `## Agent hosts` table, including `arbiter.*` rows, so bindings need no change. In each repository:
 
 1. Replace the `.spartan-bridge/` line in `.gitignore` with `.spartan-relay/`.
-2. In `AGENTS.md`, replace the Bridge's automation-authority section with the relay authority you grant (see [Set up a repository](#set-up-a-repository)), and delete `spartan-bridge/config.yaml`.
+2. In `AGENTS.md`, replace the Bridge's automation-authority section with the relay authority you grant and a `## Spartan tasks` section (see [Set up a repository](#set-up-a-repository)), and delete `spartan-bridge/config.yaml`.
 3. Run `spartan-relay doctor` from the repository.
 
 On each machine, run `spartan-relay setup`, then remove the Bridge runtime and its `spbridge` skill if you installed them.

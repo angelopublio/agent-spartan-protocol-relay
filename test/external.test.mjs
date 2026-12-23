@@ -311,6 +311,41 @@ scenario("every root that is not valid stops the run before any agent is opened"
   assert.equal(linked.status, 0, linked.out);
 });
 
+scenario("AGENTS.md and the setting that do not agree stop a run and a dry run before any agent is opened", async (make) => {
+  const w = make();
+  const local = path.join(w.code, "spartan", "tasks", "0042-x.md");
+  fs.mkdirSync(path.dirname(local), { recursive: true });
+  fs.writeFileSync(local, taskText()); // the checkout could answer, and must not
+  const says = (value) => fs.writeFileSync(path.join(w.code, "AGENTS.md"), `# R\n\n## Spartan tasks\n\nStorage: ${value}\n`);
+  const unset = () => spawnSync("git", ["-C", w.code, "config", "--local", "--unset-all", "spartan.opsRoot"]);
+  const both = async (check) => {
+    for (const args of [[], ["--dry-run"]]) {
+      for (const task of [w.task, local]) {
+        const res = await relay(w, { task, args });
+        check(res);
+        assert.equal(res.calls, ""); // the multiplexer is not even asked
+      }
+    }
+  };
+  says("repository");
+  await both((res) => assertRefused(res, /the two disagree/));
+  says("elsewhere");
+  await both((res) => assertRefused(res, /it needs one line with one of two values/));
+  says("external");
+  git(w.code, "config", "--local", "spartan.opsRoot", path.join(w.code, "spartan"));
+  await both((res) => assertRefused(res, /belongs to this same repository/));
+  unset();
+  await both((res) => assertRefused(res, /"Storage: external", and spartan\.opsRoot is not set/));
+
+  git(w.code, "config", "--local", "spartan.opsRoot", w.ops);
+  const away = await relay(w, { args: ["--dry-run"] });
+  assert.equal(away.status, 0, away.out);
+  unset();
+  says("repository");
+  const here = await relay(w, { args: ["--dry-run"], task: local });
+  assert.equal(here.status, 0, here.out);
+});
+
 for (const [what, external] of [["another repository", true], ["the main checkout itself", false]]) {
   scenario(`a second run of one task from another worktree is refused when the tasks are in ${what}`, async (make) => {
     for (const mainFirst of [true, false]) {

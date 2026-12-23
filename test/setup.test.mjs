@@ -155,6 +155,38 @@ test("doctor shows the operational root, why one is not valid, and a binding tha
     assert.deepEqual(["implementer", "planner", "reviewer.plan", "arbiter.plan"].map(refused), [true, false, false, true]);
     assert.equal(row("implementer:").ok, false);
 
+    // The suggestion is only for a folder in another repository, and only until AGENTS.md says it.
+    const suggested = () => row("AGENTS.md does not say where the tasks are");
+    const says = (text) => fs.writeFileSync(path.join(code, "AGENTS.md"), `# R\n\n## Spartan tasks\n\n${text}\n`);
+    assert.deepEqual([suggested().ok, suggested().hint], [null, "add Storage: external under ## Spartan tasks"]);
+    const sub = path.join(code, "sub");
+    fs.mkdirSync(sub);
+    git(code, "config", "--local", "spartan.opsRoot", sub);
+    assert.equal(suggested(), undefined);
+    git(code, "config", "--local", "spartan.opsRoot", ops);
+    says("Storage: external");
+    assert.equal(suggested(), undefined);
+    assert.equal(row("Operational root").ok, true);
+
+    // Where a run would stop, doctor needs attention for the same reason and checks nothing in its place.
+    const refusedRoot = (hint) => {
+      assert.deepEqual([row("Operational root").ok, row("spartan/tasks/ exists"), row("Task files")], [false, undefined, undefined]);
+      assert.match(row("Operational root").hint, hint);
+    };
+    for (const [text, hint] of [["Storage: repository", /the two disagree/], ["Storage: other", /one of two values/]]) {
+      says(text);
+      refusedRoot(hint);
+    }
+    says("Storage: external");
+    git(code, "config", "--local", "spartan.opsRoot", sub);
+    refusedRoot(/belongs to this same repository/);
+    git(code, "config", "--local", "--unset-all", "spartan.opsRoot");
+    assert.equal(suggested(), undefined);
+    refusedRoot(/is not set, as on a new machine/);
+    says("Storage: repository");
+    assert.equal(row("Operational root").label, "Operational root: this checkout");
+    says("");
+
     git(code, "config", "--local", "spartan.opsRoot", path.join(dir, "absent"));
     assert.equal(row("Operational root").ok, false);
     assert.match(row("Operational root").hint, /not an existing folder/);

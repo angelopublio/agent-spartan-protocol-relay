@@ -4,10 +4,11 @@ import path from "node:path";
 import { readBindings } from "../core/bindings.mjs";
 import { accessArgs, loadHosts, resolveHost } from "../core/hosts.mjs";
 import { lockPath } from "../core/lock.mjs";
-import { OPS_SETTING, canonical, configuredOpsRoot, insideCode, repoRoot } from "../core/roots.mjs";
+import { OPS_SETTING, canonical, insideCode, operationalRoot, repoRoot, sameRepository } from "../core/roots.mjs";
 import {
   AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which, withoutHardLinks,
 } from "./environment.mjs";
+import { taskFileRows } from "./task-files.mjs";
 import { NOT_TRUSTED, TRUSTED, folderTrust, recordsTrust, trustCommand } from "./trust.mjs";
 
 const SKILL_HINTS = {
@@ -100,15 +101,18 @@ export function checks({ cwd = process.cwd() } = {}) {
   const repo = repositoryOf(cwd);
   if (repo) {
     add(null, `Repository ${path.basename(repo)}`);
-    // `ops` is null when the setting is not valid: nothing is then checked against the checkout
-    // in its place, because a run would not use it either.
+    // `ops` is null when a run would stop over where the tasks are: nothing is then checked
+    // against the checkout in its place, because a run would not use it either.
     const codeReal = canonical(repo);
     let ops = null;
-    let configured = null;
+    let configured = false;
     try {
-      configured = configuredOpsRoot(repo);
-      ops = configured || codeReal;
-      add(true, `Operational root: ${configured ? `${configured} (${OPS_SETTING})` : "this checkout"}`);
+      const root = operationalRoot(repo);
+      // Only for another repository: with a folder of this one, that value would stop the next run.
+      const suggest = root.configured && !root.storage && !sameRepository(repo, root.ops);
+      ({ ops, configured } = root);
+      add(true, `Operational root: ${configured ? `${ops} (${OPS_SETTING})` : "this checkout"}`);
+      if (suggest) add(null, "AGENTS.md does not say where the tasks are", "add Storage: external under ## Spartan tasks");
     } catch (e) {
       add(false, `Operational root (${OPS_SETTING})`, e.message);
     }
@@ -166,6 +170,7 @@ export function checks({ cwd = process.cwd() } = {}) {
     const captures = ops && insideCode({ codeReal, ops }, ".spartan-relay");
     if (captures) add(output("git", ["-C", codeReal, "check-ignore", "-q", `${captures}/x`]) !== null, `${captures}/ is git-ignored`, `add ${captures}/ to .gitignore`);
     if (ops) add(fs.existsSync(path.join(ops, "spartan", "tasks")) ? true : null, `spartan/tasks/ exists${external ? " in the operational root" : ""}`, "created by the first Spartan round");
+    if (ops) for (const row of taskFileRows(ops)) add(row.ok, row.label, row.hint);
   }
   if (process.env.HERDR_ENV !== "1") add(null, "Not inside a herdr pane: run the relay from one");
   return out;
