@@ -96,6 +96,6 @@ export function withToken(hosts, host, prompt) {
 export function accessArgs({ host, kind, mode, opsRoot }) {
   if (!opsRoot) return [];
   if (kind === "claude") return ["--add-dir", opsRoot];
-  if (kind === "codex" && mode === "reviewer") return []; // a read-only session may read any folder
-  throw new Stop(`${host} as ${mode} is not supported while the tasks are kept outside the checkout, in ${opsRoot}. Supported: Claude Code as producer or reviewer, and Codex as reviewer. Bind another host in AGENTS.md`);
+  if ((kind === "codex" || kind === "grok") && mode === "reviewer") return []; // a read-only session may read any folder
+  throw new Stop(`${host} as ${mode} is not supported while the tasks are kept outside the checkout, in ${opsRoot}. Supported: Claude Code as producer or reviewer, and Codex or Grok as reviewer. Bind another host in AGENTS.md`);
 }

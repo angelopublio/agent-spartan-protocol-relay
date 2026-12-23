@@ -271,6 +271,21 @@ test("doctor has one row per bound host and folder, and only a folder that is no
   assert.ok(moved.stdout.includes(`&& CODEX_HOME=${given} codex\``), moved.stdout);
 });
 
+test("doctor accepts Grok as reviewer when the tasks are elsewhere, and names only the checkout for it", () => {
+  const home = path.join(ROOT, "grok-reviews");
+  const ops = path.join(repository(path.join(ROOT, "private-grok")), "project");
+  fs.mkdirSync(ops);
+  put(path.join(home, FILES.grok), entry.grok(CODE));
+  fs.chmodSync(put(path.join(home, "bin", "grok"), "#!/bin/sh\nexit 0\n"), 0o755);
+
+  const res = doctor({ home, hosts: ["Claude Code", "Grok", "Claude Code", "Grok"], opsRoot: ops });
+  const lines = res.stdout.split("\n");
+  for (const role of ["reviewer.plan", "reviewer.implementation"]) assert.ok(lines.includes(`✔ ${role}: Grok, m high`), res.stdout);
+  const rows = lines.filter((l) => /Grok/.test(l));
+  assert.deepEqual(rows.filter((l) => /trusts? /.test(l)), [`✔ Grok trusts ${CODE} (${path.join(home, FILES.grok)})`]);
+  assert.deepEqual(rows.filter((l) => l.includes(ops)), []);
+});
+
 test("nothing else in those files reaches doctor's output, and they are left as they were", () => {
   const mark = "MARKER";
   const good = {
