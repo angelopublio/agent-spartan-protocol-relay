@@ -28,9 +28,9 @@ release-please opens a release pull request from Conventional Commit messages on
 | Binding | Host | Client context | Model | Effort |
 | --- | --- | --- | --- | --- |
 | planner | Claude Code | personal | claude-opus-5-6 | high |
-| reviewer.plan | Claude Code | personal | claude-opus-5-6 | high |
+| reviewer.plan | Grok | personal | grok-4.7 | high |
 | implementer | Claude Code | personal | claude-opus-5-6 | high |
-| reviewer.implementation | Codex | personal | gpt-6.1-terra | high |
+| reviewer.implementation | Grok | personal | grok-4.7 | high |
 
 ## Relay authority
 
