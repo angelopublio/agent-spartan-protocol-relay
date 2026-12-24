@@ -62,9 +62,9 @@ If different repositories sign in with different accounts, see the optional [acc
    | --- | --- | --- | --- | --- |
    | planner | Claude Code | personal | claude-opus-5 | high |
    | reviewer.plan | Codex | personal | gpt-6.1-terra | medium |
+   | arbiter.plan | Cursor | personal | cursor-grok-4.6-high-fast | none |
    | implementer | Cursor | personal | cursor-grok-4.6-high-fast | none |
    | reviewer.implementation | Codex | personal | gpt-6.1-terra | high |
-   | arbiter.plan | Cursor | personal | cursor-grok-4.6-high-fast | none |
    | arbiter.implementation | Claude Code | personal | claude-opus-5 | high |
    ```
 
@@ -128,7 +128,7 @@ Effort `none` sends no effort argument.
 2. Start the planner with the model and effort its row binds, in a session named for the task so the relay adopts it, and run the first Spartan round, for example `/spartan <request>` in Claude Code. The round writes the task file and its first handoff.
 
    ```sh
-   spartan-relay agent-name 0008 owner   # sp-9kq2-0008-owner
+   spartan-relay agent-name 0008 planner   # sp-9kq2-0008-planner
    ```
 
    Take the name from that command rather than writing it out; see [Agent names](#agent-names).
@@ -143,11 +143,12 @@ Effort `none` sends no effort argument.
 
 The relay then works on its own:
 
-- It adopts your planner session as the producer, by name, and never closes it.
-- Every review runs in a fresh read-only session with the bound model. The relay captures the verdict, closes the session, and hands the result to the producer, which records it in the task file.
+- It continues in your planner session, found by its name, and never closes it. When a review result has to be recorded and no planner or implementer is live, it opens a new one for the role that wrote the work, with the host, model and effort of that role's row. The task file holds all that session needs. Messages and this page call the planner or implementer that writes for a round its producer.
+- Every review runs in a fresh read-only session with the bound model. The relay captures the verdict, closes the session, and hands the result to the planner or implementer whose work it is about, which records it in the task file.
 - A reviewer's result is read off its pane, and that read can come back holding only the host's collapsed pane: the echoed prompt, the verdict line and the footer, with none of the response. The relay reads the pane once more, and if the response is still missing it refuses the capture rather than hand the producer a verdict with no findings behind it. The round does not count against the phase, what was read is kept as `HX-NNN-<phase>-<review|arbitration>.not-captured.txt`, and the reviewer's pane stays open with the response still on it.
 - A review that returns `BLOCKED` stops the phase for you and did not review the work. The relay keeps that round as `HX-NNN-<phase>-<review|arbitration>.blocked-on-host.txt`, which the budget does not count, asks the producer to persist the verdict, and stops. Clearing the blocker leaves the phase with the budget it had.
-- A writable round reuses the producer only for the same host, role and model; otherwise the relay opens a new session.
+- A planner's or an implementer's round continues in a live session only for the same host, role and model; otherwise the relay opens a new session.
+- A writable round of any other role, such as `verifier` or `investigator`, always runs in a fresh session, so that work is not checked by the session that did it. The relay closes that session once the round has advanced the task, and leaves the author's session as it is.
 - Each phase may take as many reviews as [`Review cycles`](docs/configure-a-project.md#review-cycles) in `AGENTS.md` says, or 3 without that line. `--max-cycles <n>` replaces the number for one run, and each run prints the limit and where it comes from: `review limit: 3 per phase (AGENTS.md)`. When the last review still asks for changes and `AGENTS.md` binds an arbiter for the phase, the arbiter rules once in a fresh read-only session: `APPROVED` advances the phase, `CHANGES_REQUESTED` names one change the producer applies without another review, `BLOCKED` stops for you and does not spend a cycle. Without an arbiter, the run stops at the limit.
 - Both the cycle count and the record of an arbitrated phase are read from the captures on disk, not kept in the relay's memory, so a relay you restart mid-phase resumes the budget it had spent instead of granting it again, and a phase already arbitrated is never reviewed or arbitrated a second time. Each round reports where it stands: `plan phase: review 2 of 3; captured so far: HX-004`.
 - When an agent stops for an approval or a question, herdr notifies you. Answer in that pane and the relay continues. That includes a question a new session asks while it opens, such as whether you trust the folder.
@@ -225,27 +226,66 @@ To clear a lock by hand, make sure no relay and no agent is still working on the
 
 ## Agent names
 
-Every session the relay starts or adopts is named `sp-<repository>-<task>-<role>`. The roles are `owner`, the session you or a cockpit starts for the task and the relay adopts; `producer`, a writable session the relay starts itself; and `reviewer` and `arbiter`, its read-only sessions. `spartan-relay agent-name <task> <role>` prints that one name, taking either a task number or a task file path and resolving the repository the way a run does, from the current directory:
+Every session the relay starts is named `sp-<repository>-<task>-<role>`, and it finds the planner and the implementer by the same name. `spartan-relay agent-name <task> <role>` prints that one name, taking either a task number or a task file path and resolving the repository the way a run does, from the current directory:
 
 ```sh
-spartan-relay agent-name 0008 owner   # sp-9kq2-0008-owner
+spartan-relay agent-name 0008 planner   # sp-9kq2-0008-planner
 ```
 
-Take a name from that command rather than writing it out; a name assembled by hand is one the run will not look for.
+| Role | The name ends in | Session |
+| --- | --- | --- |
+| `planner` | `planner` | Writes the plan and records its reviews. You, a cockpit or the relay starts it. |
+| `reviewer-plan` | `reviewer-plan` | Reviews the plan, read-only. |
+| `arbiter-plan` | `arbiter-plan` | Rules on the plan, read-only. |
+| `implementer` | `implementer` | Does the work and records its reviews. You, a cockpit or the relay starts it. |
+| `reviewer-implementation` | `reviewer-impl` | Reviews the work, read-only. |
+| `arbiter-implementation` | `arbiter-impl` | Rules on the work, read-only. |
 
-`<repository>` is four characters of a digest of the repository's absolute path. It is part of the name because the multiplexer's agent-name registry is global to the machine, not scoped to a workspace, while Spartan task numbering restarts at 0001 in every repository. Without it, two checkouts working on task 0008 at the same time compete for one set of names: being refused with `agent_name_taken` before the run is the lucky outcome, and the same collision on a reviewer or producer name lands mid-run, after a phase has already been approved. The digest is taken from the path rather than the multiplexer's workspace id because a checkout keeps its path across restarts of the multiplexer and its workspace id does not. It carries the repository's identity and nothing else about it.
+A writable round of any other role runs in a session whose name ends in `aux`. Its pane title says the real role, such as `verifier (claude opus)`. No run continues in that session, also not with `--producer`, so `agent-name` does not print its name.
 
-Adoption also accepts the plain `sp-<task>-<role>` name, which the relay builds without a digest, so a session opened under that name is adopted rather than left beside a second producer. A session carrying the current name always wins.
+Two names are shortened because herdr accepts at most 32 characters. Take a name from that command rather than writing it out; a name assembled by hand is one the run will not look for.
 
-That plain name carries no repository, so a session is adopted under it only when the session's own working directory is inside the repository the run resolved, and a session that reports no working directory is not adopted under it at all. The multiplexer lists every agent on the machine, so without that scope the fallback would hand a run another checkout's session of the same task number, and this task's review results would be written into that repository's task file — a silent write into the wrong repository, which is worse than the refusal the digest replaces. The current name needs no such check: its digest already says which repository the session belongs to.
+`<repository>` is four characters of a digest of the repository's absolute path. It is part of the name because the multiplexer's agent-name registry is global to the machine, not scoped to a workspace, while Spartan task numbering restarts at 0001 in every repository. Without it, two checkouts working on task 0008 at the same time compete for one set of names: being refused with `agent_name_taken` before the run is the lucky outcome, and the same collision on a reviewer's or an implementer's name lands mid-run, after a phase has already been approved. The digest is taken from the path rather than the multiplexer's workspace id because a checkout keeps its path across restarts of the multiplexer and its workspace id does not. It carries the repository's identity and nothing else about it.
+
+### Which session a round continues in
+
+Before the relay opens a planner or an implementer, it looks for a live one of the role the round needs. For a review, that is the role that wrote the work. The first match wins:
+
+1. the session `--producer <name|pane>` names, only the first time the run needs a planner or an implementer. It has the role the round needs, and if it has no name yet, the relay gives it that role's name;
+2. the role's own name;
+3. the names earlier versions gave: `…-producer`, then `…-owner`;
+4. the same two without the digest, `sp-<task>-producer` and `sp-<task>-owner`.
+
+- **No session is taken without one of these names.** An agent that is merely the only other one in the workspace is left alone.
+- **The cockpit is left alone.** The relay never adopts, renames or closes the session in a pane titled `cockpit` or `relay`, or in the pane it runs in itself, unless `--producer` names it. A session the relay opened itself is not covered: it is closed when its role ends, whatever title its pane has by then. The title is the only mark herdr has for a cockpit. One without that title, with an old `…-owner` name, and with the relay in another pane cannot be told from a planner.
+- **A name without the digest carries no repository,** so a session is adopted under it only when its own working directory is inside the repository the run resolved, and never when it reports none. The multiplexer lists every agent on the machine, and without that check a run could write this task's review results into another repository's task file.
+- **A session that does not fit is set aside.** When it runs on another host, or has another role, it stays open and the relay opens its own beside it. If the new session needs the exact name of the one set aside, the relay takes the name off that one first and says so. It takes no other session's name, and none from a pane titled `cockpit` or `relay` by then, unless `--producer` named that session.
+
+### Confirmed before anything is done to it
+
+herdr finds a session by its name, and a name can move to another pane while a run goes on. So right before each prompt, each key, each renaming and each closing, the relay checks that the name is still live in the pane it knows. Before it renames, titles, marks, starts in or closes anything, the same answer from herdr also has to say that it may: it holds every pane, title, mark and session at one moment. The relay checks once more before a round counts as finished and before a reviewer's output counts as its verdict. `--no-pane-guard` does not turn this off, because it reads no screen.
+
+- A planner or implementer that has gone before its round is replaced once: by another live session of the role, found as above, or by a new one.
+- If the session goes later but before its prompt, the run stops and nothing was sent.
+- If it goes after its prompt, the run stops, captures nothing, and keeps the round in the [run lock](#the-run-lock) where there is one. That run gives the round to nobody else, because nobody can tell whether the work had begun. The next run decides as the lock's table says, and there a read-only round that left no verdict is repeated in a new session.
+- When herdr does not answer, the relay tries three more times, two seconds apart, and then treats it the same way: it sends nothing, closes nothing and renames nothing.
+
+Three things it cannot see: a change in the moment between a check and what follows it; a session replaced by another one of the same name in the same pane; and a pane moved to another workspace, which gets a new id, so that its session counts as gone.
 
 ## Panes
 
-Every agent the relay starts opens in the relay's own tab, so one view shows them all, and the tab does not gain a pane per round: before splitting, the relay looks for a pane it opened earlier for the same host and left free — labelled `sp-<host>`, no agent running in it any more, still in the repository, its shell back at its prompt — and starts the next agent there. Reuse is per host because a pane keeps the environment it was created with.
+Every pane the relay opens is titled with the role first, then the host and a short form of the model: `planner (claude opus)`, `reviewer implementation (codex terra)`, or `implementer (claude)` with no model bound. The title follows the session: a pane used again for another role gets the new title. The relay does not retitle the pane of a session it adopts.
 
-When no pane is free it splits the widest one, preferring panes not labelled `cockpit` or `relay`: side by side when both halves keep at least 60 columns, one above the other otherwise. Only when no pane qualifies does the agent open in a tab of its own, named `sp-NNNN`.
+Every agent the relay starts opens in the relay's own tab, so one view shows them all, and the tab does not gain a pane per round: before splitting, the relay looks for a pane it opened earlier for the same host and left free, and starts the next agent there. It recognises one by two marks it leaves on the pane as herdr pane tokens, `spartan-relay-host` and `spartan-relay-title`. The pane is used again only while its title is still the one in the mark, no agent runs in it, it is still in the repository, and its shell is back at its prompt. The relay looks again right before it takes the pane, and passes over one that is not free any more. So a pane you opened, or one you gave another title, is never used. Reuse is per host because a pane keeps the environment it was created with. The marks do not survive a restart of herdr, and neither does that environment.
 
-A reviewer's pane is closed as soon as its round is captured, and the producer's pane when the task completes. Any other end leaves the producer open to be read, and a session you started yourself is never closed.
+When no pane is free it splits the widest one, preferring panes not titled `cockpit` or `relay`: side by side when both halves keep at least 60 columns, one above the other otherwise. When herdr does not say which panes there are, the run stops before it opens one. Only when no pane qualifies does the agent open in a tab of its own, named `sp-NNNN`.
+
+A reviewer's pane is closed as soon as its round is captured, the pane of a writable round of [another role](#agent-names) as soon as that round has advanced the task, and the pane of a planner or implementer the relay opened when its role ends or the task completes. Any other end leaves that session open to be read.
+
+- **A planner or implementer the relay did not open is never closed.** Neither its name nor its pane says who started it, so a rerun counts one that a stopped run left open as yours: it goes on in it and leaves it open at the end. Close it yourself once the task is done. A session with an old `…-producer` name at the start of a run is the exception: only the relay gave that name.
+- **A reviewer or an arbiter that a stopped run left open is closed** before the next one opens, when its pane has the relay's marks and its title is unchanged, or when it has an old `…-reviewer` or `…-arbiter` name. The session of another role's round is treated the same way before the next one of those opens. Each one is judged again right before it is closed. One with a current name in any other pane may be yours, so the run stops and names the pane. A session you start yourself under a reviewer's name, in a pane the relay marked, is closed too.
+- **A pane that holds another session by now stays open.** If you left the relay's agent and started your own in its pane, the relay says so and leaves it.
+- **A pane opened for a session is started in, tried again or closed only while it is empty** and has the title the relay gave it, or the one it had before when herdr refused the new title. If a session is in it by then, whatever its name, or somebody retitled it, the run stops and leaves the pane as it is.
 
 ## Agent state detection
 
@@ -320,7 +360,7 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 | `spartan.opsRoot is …` / `has N values` / `is not set` / `is not directly under` | The operational root is not valid, or the task is not in its `spartan/tasks/`. The message says how to set it. See [Keep the tasks in another folder](#keep-the-tasks-in-another-folder). |
 | `AGENTS.md says "Storage: …"` | `Storage` has a value that is not valid, or it and `spartan.opsRoot` disagree about where the tasks are. The message names the ways to settle it. See [Configure a project](docs/configure-a-project.md#spartanopsroot). |
 | `is not supported while the tasks are kept outside the checkout` | Bind a supported host for that role, or keep the tasks in the checkout. |
-| `the producer session … works in …` / `reports no working directory` | The session belongs to another checkout. Start the producer in this one, or name another with `--producer`. |
+| `the producer session … works in …` / `reports no working directory` | The session belongs to another checkout. Start the planner or implementer in this one, or name another with `--producer`. |
 | `this task is locked by …` / `by a run that ended before the round was back` | See [The run lock](#the-run-lock). |
 | `AGENTS.md says "Review cycles…"` | The line is not one whole number of 1 or more, or there is more than one. Correct it as the message says; `--max-cycles` does not replace a line that is not valid. See [Configure a project](docs/configure-a-project.md#review-cycles). |
 | `review limit (N) reached` | The phase has used its reviews. Either they keep asking for changes and no arbiter is bound, or the limit was lowered to the number of reviews already captured or below it, which stops the run also with an arbiter bound. Read the findings and decide. The number comes from `Review cycles` in `AGENTS.md`, or from `--max-cycles`; without either it is 3. |
@@ -334,7 +374,18 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 | `could not tell whether … is still opening` | herdr stopped answering while a question was open. Nothing was sent. Read the pane and rerun. |
 | `its file system has no hard links` | The operational root is on a disk such as ExFAT or FAT. Move that repository to a disk with hard links. See [The run lock](#the-run-lock). |
 | `did not finish within N min` | Look at the pane. Raise `--producer-timeout-min` or `--review-timeout-min` if the round was just long. If the message names a capture or a run lock, the next run checks that first. |
-| `the outstanding handoff is a review … pass --producer` | More than one agent could be the producer. Name it with `--producer <agent-name-or-pane-id>`. |
+| `no live … session can record the result of …` | No planner or implementer is live to record the review, and `AGENTS.md` has no row for that role to open one with. Add the row, or name a live session with `--producer <agent-name-or-pane-id>`. If the message names a capture, the next run stops at it first. |
+| `--producer … names …, which did a round of another role` | That session was opened for one round of a verifier or a similar role and never becomes the planner or implementer. Name another session, or rerun without `--producer`. |
+| `has no name and needs …` | The session `--producer` names would get the role's name, but another session has it, or that pane has changed. The message names the panes. Close one of the two, or name the other one. |
+| `pane … is yours and holds the name …` | A pane titled `cockpit` or `relay`, or the relay's own, has the name a new session needs. Take the name off with the command in the message, or, for a planner or implementer, pass `--producer` to use that session. |
+| `could not take the name … from the session in pane …` | A new session needs the name of one that was set aside, and herdr did not take it off. Nothing was opened. Rerun once herdr answers. |
+| `could not open a pane for …` | herdr failed while the relay looked for a pane or split one. No session was started. Rerun once herdr answers. If the message names a capture, the next run stops at it first. |
+| `could not start … as …` | The host did not start. The message gives herdr's reason, if herdr was asked. If it says that the pane was left as it is, look at that pane: a session or a title there may be yours. |
+| `a live session named … is in pane …, which the relay did not open` | It has the name of a reviewer, an arbiter or another role's round, and may be yours. Close it, or take its name off with the command in the message, and rerun. |
+| `has the name the new … session needs` / `an agent named … is still live` | Another session has that name. Follow the message: take the name off or close the session, and rerun. |
+| `was not sent: … is no longer in pane …` | The session went right before its prompt. Nothing was typed; rerun. |
+| `prompt went to …, and … is no longer in pane …` / `could not follow …` | The session went, or herdr lost it, after its prompt. Read the pane and the task file: the work may be half done. |
+| `could not list the …` / `could not say whether …` | herdr does not answer. The message says whether anything was sent. Rerun once it does. |
 | `stopped by SIGINT` / `stopped by SIGTERM` | You stopped the relay. The agent it names keeps working; let its round finish, then rerun the same command. If the line names a capture, have the producer record it first. |
 
 ## `hosts.json`

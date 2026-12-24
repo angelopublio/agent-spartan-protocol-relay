@@ -1,249 +1,23 @@
 // Runs whose task lives outside the checkout, the run lock, and sessions that ask a question
-// as they open, end to end: the real binary in temporary repositories against a stand-in for
-// the `herdr` CLI.
-//
-// The stand-in answers from files, so a test says what each agent looks like, and runs one
-// shell fragment per prompt, which is what the prompted agent does. Its folder also holds a
-// `sleep` that returns at once, so the settling time costs nothing. Each scenario has folders of
-// its own, so several run at a time.
-import { after, describe, test } from "node:test";
+// as they open, end to end: the real binary in temporary repositories against the stand-in for
+// the `herdr` CLI in herdr-stand-in.mjs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { lockPath } from "../src/core/lock.mjs";
-import { agentNames } from "../src/core/names.mjs";
+import { agentNames, authorRole } from "../src/core/names.mjs";
 import { ADDED, ADDED_TYPED, DIRECTORY, FOLDER, ORDINARY, QUESTIONS } from "./questions.mjs";
+import {
+  answer, assertRefused, assertStop, becomes, BIN, callsOf, captureNames, COUNTED, DIALOG, DONE,
+  environment, failure, git, HANG, HX3_DONE, keep, leaveLock, listing, lockOf, lockText,
+  NOT_READY, notified, opening, producerOf, PROMPTED_HANG, q, raw, readsBefore, relay,
+  repository, REVIEW, roundOf, runScenarios, say, scenario, script, session, snapshotOf, start, status,
+  taskText, TIMEOUT, typed, until, WRITABLE,
+} from "./herdr-stand-in.mjs";
 
-const BIN = fileURLToPath(new URL("../bin/spartan-relay.mjs", import.meta.url));
 const ACTION = fileURLToPath(new URL("../adapters/herdr/actions/run-relay.mjs", import.meta.url));
-const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-const REVIEW = "HX-002";
-const COUNTED = `${REVIEW}-implementation-review.txt`;
-const HANG = "exec /bin/sleep 30";
-// A prompt that hangs, and leaves its mark only once it is being answered: from then on `script`
-// may replace the folder it was read from.
-const PROMPTED_HANG = `: > "$F/prompted"; ${HANG}`;
-const TIMEOUT = `printf '{"error":{"code":"timeout","message":"timed out"}}\\n'; exit 1`;
-const answer = (verdict) => `The review.\nOne.\nTwo.\nThree.\nFour.\nSPARTAN-VERDICT: ${verdict}\n`;
-const DIALOG = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
-
-// A task file whose outstanding handoff is `next`, or none.
-function taskText({ handoff = "HX-001", next = REVIEW, role = "reviewer", host = "Claude Code", status = "active", number = "0042", type = "implementation" } = {}) {
-  const permission = ["reviewer", "arbiter"].includes(role) ? "read-only" : "writable";
-  const head = `---\nstatus: ${status}\ntask_type: ${type}\ncurrent_role: implementer\nnext_role: ${next === "none" ? "none" : role}\nhandoff_id: ${handoff}\nnext_handoff_id: ${next}\n---\n\n# Task\n\n## Next Handoff\n`;
-  if (next === "none") return `${head}\nNone.\n`;
-  return `${head}\n\`\`\`text\nRecommended execution (human decides):\n- Host: ${host}\n- Role: ${role}\n- Handoff: ${next}\n- Permission: ${permission}\n\`\`\`\n\n\`\`\`text\nOpen \`spartan/tasks/${number}-x.md\` (handoff ${next}).\n\nAct as ${role}. Do the round.\n\`\`\`\n`;
-}
-const WRITABLE = { handoff: REVIEW, next: "HX-003", role: "implementer" };
-
-// One committed repository, made once and copied for every scenario that needs one.
-const TEMPLATE = fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-template-"));
-after(() => fs.rmSync(TEMPLATE, { recursive: true, force: true }));
-git(TEMPLATE, "init", "--template=");
-fs.writeFileSync(path.join(TEMPLATE, ".gitignore"), ".spartan-relay/\nspartan/\n");
-git(TEMPLATE, "add", ".gitignore");
-git(TEMPLATE, "commit", "-m", "start");
-
-function repository(dir) {
-  fs.cpSync(TEMPLATE, dir, { recursive: true });
-  return dir;
-}
-
-// One temporary folder: a code repository, a private repository with one folder per project,
-// and the stand-in. `external` keeps the task in the private repository; otherwise it is in the
-// checkout, with nothing configured unless `configured` names the checkout itself.
-function world({ external = true, configured = external, task = {} } = {}) {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-external-")));
-  const code = repository(path.join(dir, "code"));
-  const ops = external ? path.join(repository(path.join(dir, "private")), "project") : code;
-  if (configured) git(code, "config", "--local", "spartan.opsRoot", ops);
-  const w = { dir, code, ops, fake: path.join(dir, "fake"), bin: path.join(dir, "bin"), running: [] };
-  w.task = path.join(ops, "spartan", "tasks", "0042-x.md");
-  w.captures = path.join(ops, ".spartan-relay", "0042");
-  fs.mkdirSync(path.dirname(w.task), { recursive: true });
-  fs.mkdirSync(w.fake);
-  fs.mkdirSync(w.bin);
-  fs.writeFileSync(w.task, taskText(task));
-  fs.writeFileSync(path.join(w.bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  fs.writeFileSync(
-    path.join(w.bin, "herdr"),
-    `#!/bin/sh
-F="$FAKE_HERDR"
-printf '%s\\n' "$*" >> "$F/calls"
-# Answers with successive entries of a series and then keeps repeating the last one.
-series() {
-  n=$(cat "$F/$1.at" 2>/dev/null || echo 1)
-  [ -f "$F/$1.$((n+1))" ] && echo $((n+1)) > "$F/$1.at"
-  [ -f "$F/$1.$n" ] || { printf '{}\\n'; exit 0; }
-  . "$F/$1.$n"
-  exit 0
-}
-case "$1 $2" in
-  "agent list")
-    [ -f "$F/started" ] && [ -f "$F/opened.1" ] && series opened
-    series list ;;
-  "agent start") : > "$F/started"; series start ;;
-  "agent get") series get ;;
-  "agent wait") series wait ;;
-  "agent prompt") series prompt ;;
-  "pane close") series close ;;
-  "agent read")
-    case "$*" in
-      *recent-unwrapped*) cat "$F/output" ;;
-      *)
-        [ -f "$F/screen-$3.1" ] && series "screen-$3"
-        [ -f "$F/screen-$3" ] && cat "$F/screen-$3" ;;
-    esac ;;
-  "tab create") printf '{"result":{"root_pane":{"pane_id":"w1:p9"}}}\\n' ;;
-  *) printf '{}\\n' ;;
-esac
-exit 0
-`,
-    { mode: 0o755 },
-  );
-  return w;
-}
-
-const say = (json) => `printf '%s\\n' ${q(JSON.stringify(json))}`;
-const status = (agent_status) => say({ result: { agent: { agent_status } } });
-const listing = (agents) => say({ result: { agents } });
-const becomes = (w, spec) => {
-  const file = path.join(w.dir, `task-${Math.random().toString(36).slice(2)}`);
-  fs.writeFileSync(file, taskText(spec));
-  return `cp ${q(file)} ${q(w.task)}`;
-};
-const session = (w, over = {}) => ({ name: agentNames("sp", over.checkout || w.code, "0042").for("owner"), pane_id: "w1:p2", agent: "claude", agent_status: "idle", workspace_id: "w1", cwd: over.checkout || w.code, ...over });
-
-// A prompt is what the agent does before it reports that it is done; `raw` is the whole answer.
-const raw = (text) => ({ raw: text });
-
-// What the stand-in answers from now on. Every series starts again. `opened` is the list of
-// agents once one was started, and a screen given as an array is a series of readings.
-function script(w, { prompts = [], agents = null, lists = null, starts = [], opened = [], gets = [status("done")], waits = [], closes = [], output = answer("APPROVED"), screens = {} } = {}) {
-  fs.rmSync(w.fake, { recursive: true, force: true });
-  fs.mkdirSync(w.fake);
-  const series = (name, entries) => entries.forEach((text, i) => fs.writeFileSync(path.join(w.fake, `${name}.${i + 1}`), `${text}\n`));
-  series("prompt", prompts.map((p) => p.raw ?? `${p}\n${status("done")}`));
-  series("list", lists || [listing(agents || [session(w)])]);
-  series("start", starts);
-  series("opened", opened);
-  series("get", gets);
-  series("wait", waits);
-  series("close", closes);
-  fs.writeFileSync(path.join(w.fake, "output"), output);
-  fs.writeFileSync(path.join(w.fake, "calls"), "");
-  for (const [name, text] of Object.entries(screens)) {
-    if (Array.isArray(text)) series(`screen-${name}`, text.map((t) => (t === null ? UNREADABLE : `printf '%s' ${q(t)}`)));
-    else fs.writeFileSync(path.join(w.fake, `screen-${name}`), text);
-  }
-}
-const failure = (code, message) => `printf '%s\\n' ${q(JSON.stringify({ error: { code, message } }))}; exit 1`;
-const UNREADABLE = failure("agent_read_failed", "no screen");
-
-function environment(w, fake = w.fake) {
-  const env = { ...process.env, ...w.env, PATH: `${w.bin}:${process.env.PATH}`, FAKE_HERDR: fake, HERDR_ENV: "1", HERDR_WORKSPACE_ID: "w1", XDG_CONFIG_HOME: w.dir };
-  delete env.HERDR_PANE_ID;
-  return env;
-}
-
-const callsOf = (w) => fs.readFileSync(path.join(w.fake, "calls"), "utf8");
-
-async function relay(w, { cwd = w.code, task = w.task, args = [], ...behaviour } = {}) {
-  script(w, behaviour);
-  const child = spawn(process.execPath, [BIN, task, ...args], { cwd, env: environment(w), stdio: ["ignore", "pipe", "pipe"] });
-  let out = "";
-  child.stdout.on("data", (d) => (out += d));
-  child.stderr.on("data", (d) => (out += d));
-  const status = await new Promise((resolve) => child.on("close", resolve));
-  return { status, out, calls: callsOf(w) };
-}
-
-// The binary in its own process group, so a signal reaches the child it is blocked in.
-function start(w, { cwd = w.code, task = w.task, ...behaviour } = {}) {
-  script(w, behaviour);
-  const child = spawn(process.execPath, [BIN, task], { cwd, detached: true, env: environment(w), stdio: ["ignore", "pipe", "pipe"] });
-  const run = { child, out: "" };
-  child.stdout.on("data", (d) => (run.out += d));
-  child.stderr.on("data", (d) => (run.out += d));
-  run.ended = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
-  run.stop = (signal) => {
-    process.kill(-child.pid, signal);
-    return run.ended;
-  };
-  w.running.push(child);
-  return run;
-}
-
-async function until(what, ready) {
-  for (let left = 30_000; left > 0; left -= 25) {
-    if (ready()) return;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
-
-const lockOf = (w, ops = w.ops) => lockPath(ops, "0042");
-const lockText = (w) => (fs.existsSync(lockOf(w)) ? fs.readFileSync(lockOf(w), "utf8") : null);
-const roundOf = (w) => JSON.parse(lockText(w)).round;
-const captureNames = (w) => (fs.existsSync(w.captures) ? fs.readdirSync(w.captures).sort() : []);
-const keep = (w, name, text = answer("CHANGES_REQUESTED")) => {
-  fs.mkdirSync(w.captures, { recursive: true });
-  fs.writeFileSync(path.join(w.captures, name), text);
-};
-const DEAD_PID = spawnSync(process.execPath, ["-e", ""]).pid;
-
-// The lock a run of this checkout left behind with a round out.
-function leaveLock(w, round, over = {}) {
-  const file = lockOf(w);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const full = round && { role: null, readOnly: false, persists: false, capture: null, agent: session(w).name, pane: "w1:p2", ...round };
-  fs.writeFileSync(file, JSON.stringify({ token: "left", opsRoot: w.ops, taskNo: "0042", task: "spartan/tasks/0042-x.md", codeRoot: w.code, pid: DEAD_PID, startedAt: "2026-01-01T00:00:00.000Z", round: full, ...over }));
-  return lockText(w);
-}
-
-function assertNoAgent(res) {
-  assert.doesNotMatch(res.calls, /^(agent start|agent prompt|pane split|tab create)/m, res.out);
-}
-function assertStop(res, says) {
-  assert.equal(res.status, 2, res.out);
-  assert.match(res.out, says);
-}
-function assertRefused(res, says) {
-  assertStop(res, says);
-  assertNoAgent(res);
-}
-
-const scenarios = [];
-function scenario(name, body) {
-  scenarios.push([name, async () => {
-    const worlds = [];
-    try {
-      await body((opts) => {
-        const w = world(opts);
-        worlds.push(w);
-        return w;
-      });
-    } finally {
-      for (const w of worlds) {
-        for (const child of w.running) {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            /* already gone */
-          }
-        }
-        fs.rmSync(w.dir, { recursive: true, force: true });
-      }
-    }
-  }]);
-}
-
-const DONE = { handoff: REVIEW, next: "none", status: "completed" };
 
 scenario("a run in a linked worktree works there, and keeps the task and its captures in the other repository", async (make) => {
   const w = make();
@@ -252,7 +26,7 @@ scenario("a run in a linked worktree works there, and keeps the task and its cap
   const res = await relay(w, { cwd: worktree, agents: [session(w, { checkout: worktree })], prompts: [":", becomes(w, DONE)] });
   assert.equal(res.status, 0, res.out);
   assert.match(res.calls, new RegExp(`^tab create .*--cwd ${worktree} `, "m"));
-  assert.match(res.calls, new RegExp(`^agent start sp-\\w+-0042-reviewer --kind claude .*--add-dir ${w.ops}`, "m"));
+  assert.match(res.calls, new RegExp(`^agent start sp-\\w+-0042-reviewer-impl --kind claude .*--add-dir ${w.ops}`, "m"));
 
   const prompts = res.calls.split(/^(?=agent )/m).filter((c) => c.startsWith("agent prompt"));
   assert.equal(prompts.length, 2);
@@ -446,7 +220,6 @@ scenario("an adopted producer has to work in this checkout, however it is found"
     ["by name", {}, []],
     ["by --producer", { name: "mine" }, ["--producer", "mine"]],
     ["by --producer, unnamed", { name: undefined }, ["--producer", "w1:p2"]],
-    ["as the only other agent", { name: undefined }, []],
   ];
   for (const [way, over, args] of ways) {
     for (const [where, says] of [
@@ -461,10 +234,16 @@ scenario("an adopted producer has to work in this checkout, however it is found"
       assert.equal(lockText(w), null);
     }
   }
-  // Inside the checkout the same session is adopted, and only then renamed.
-  const res = await relay(w, { agents: [session(w, { name: undefined })], prompts: [":", becomes(w, DONE)] });
+  // An unnamed session is not taken for the producer, also when no other agent is there.
+  for (const cwd of [other, w.code]) {
+    const res = await relay(w, { agents: [session(w, { name: undefined, cwd })] });
+    assertRefused(res, /no live implementer session can record the result of HX-002, and AGENTS\.md has no implementer row/);
+    assert.doesNotMatch(res.calls, /agent rename/);
+  }
+  // Inside the checkout the session --producer names is adopted, and only then renamed.
+  const res = await relay(w, { args: ["--producer", "w1:p2"], agents: [session(w, { name: undefined })], prompts: [":", becomes(w, DONE)] });
   assert.equal(res.status, 0, res.out);
-  assert.match(res.calls, /agent rename w1:p2 sp-\w+-0042-owner/);
+  assert.match(res.calls, /agent rename w1:p2 sp-\w+-0042-implementer/);
 });
 
 scenario("a run that ended while its producer works is not followed by another prompt", async (make) => {
@@ -481,14 +260,14 @@ scenario("a run that ended while its producer works is not followed by another p
     }
     const left = lockText(w);
     const fails = `printf '{"error":{"code":"server_down","message":"no server"}}\\n'; exit 1`;
-    for (const [lists, says] of [
-      ...["working", "blocked", "unknown"].map((s) => [[listing([session(w, { agent_status: s })])], new RegExp(`that agent is ${s}`)]),
+    for (const [snapshots, says] of [
+      ...["working", "blocked", "unknown"].map((s) => [[snapshotOf([session(w, { agent_status: s })])], new RegExp(`that agent is ${s}`)]),
       [[fails], /could not say what that agent is doing \(server_down/],
       [["printf '{}\\n'"], /could not say what that agent is doing/],
       // One idle reading is not enough.
-      [[listing([session(w)]), listing([session(w, { agent_status: "working" })])], /that agent is working/],
+      [[snapshotOf([session(w)]), snapshotOf([session(w, { agent_status: "working" })])], /that agent is working/],
     ]) {
-      const res = await relay(w, { lists });
+      const res = await relay(w, { snapshots });
       assertRefused(res, says);
       assert.ok(res.out.includes(`HX-003 was sent to ${session(w).name} in pane w1:p2`), res.out);
       assert.equal(lockText(w), left);
@@ -504,7 +283,7 @@ scenario("once the agent is gone or settled, the task file decides what an aband
   for (const [state, agents] of [["gone", []], ["settled", null]]) {
     const agent = (round) => (agents ? { agents: [session(w, { name: "other", pane_id: "w1:p5" })] } : { agents: [session(w), { ...session(w), name: round.agent || session(w).name, pane_id: round.pane || "w1:p2" }] });
     for (const [round, task, says] of [
-      [written, WRITABLE, /HX-003 was sent to agent sp-\w+-0042-owner, pane w1:p2 .*still the outstanding handoff.*half done/],
+      [written, WRITABLE, /HX-003 was sent to agent sp-\w+-0042-implementer, pane w1:p2 .*still the outstanding handoff.*half done/],
       [written, { ...WRITABLE, status: "blocked" }, /still the outstanding handoff/],
       [persists, {}, /HX-002 was being recorded .*still the outstanding handoff.*The verdict is captured in .*HX-002-implementation-review\.txt/],
       [read, { handoff: REVIEW, next: "HX-003" }, /HX-002 was a read-only round .*must not advance a task/],
@@ -662,7 +441,7 @@ scenario("the lock goes when no round is out, and stays when one may be", async 
   assertStop(await relay(w, { screens: { [name]: DIALOG } }), /HX-003 was not sent/);
   assert.equal(lockText(w), null);
 
-  const lookup = await relay(w, { lists: [`printf '{"error":{"code":"server_down","message":"no server"}}\\n'; exit 1`] });
+  const lookup = await relay(w, { snapshots: [`printf '{"error":{"code":"server_down","message":"no server"}}\\n'; exit 1`] });
   assert.notEqual(lookup.status, 0);
   assert.equal(lockText(w), null);
 
@@ -683,7 +462,7 @@ scenario("the lock goes when no round is out, and stays when one may be", async 
   fs.rmSync(lockOf(w));
 
   // A signal while the finished task's producer pane is being closed.
-  const own = session(w, { name: agentNames("sp", w.code, "0042").for("producer") });
+  const own = session(w, { name: agentNames("sp", w.code, "0042").old("producer") });
   const run = start(w, { agents: [own], prompts: [becomes(w, { handoff: "HX-003", next: "none", status: "completed" })], closes: [`: > "$F/closing"; ${HANG}`] });
   await until("the pane close", () => fs.existsSync(path.join(w.fake, "closing")));
   assert.notEqual(lockText(w), null);
@@ -731,7 +510,7 @@ scenario("a dry run shows both roots and the access flag, reports a held lock an
   assert.equal(lockText(w), null);
 
   const left = leaveLock(w, { id: REVIEW, readOnly: true });
-  assert.match((await relay(w, { args: ["--dry-run"] })).out, /lock: held by the checkout .*gone\); HX-002 is out with sp-\w+-0042-owner in pane w1:p2/);
+  assert.match((await relay(w, { args: ["--dry-run"] })).out, /lock: held by the checkout .*gone\); HX-002 is out with sp-\w+-0042-implementer in pane w1:p2/);
   assert.equal(lockText(w), left);
 });
 
@@ -739,10 +518,10 @@ scenario("the name agent-name prints in a worktree is the one the run adopts the
   const w = make();
   const worktree = path.join(w.dir, "worktree");
   git(w.code, "worktree", "add", worktree);
-  const name = spawnSync(process.execPath, [BIN, "agent-name", w.task, "owner"], { cwd: worktree, encoding: "utf8" }).stdout.trim();
+  const name = spawnSync(process.execPath, [BIN, "agent-name", w.task, "implementer"], { cwd: worktree, encoding: "utf8" }).stdout.trim();
   const res = await relay(w, { cwd: worktree, agents: [session(w, { checkout: worktree, name })], prompts: [":", becomes(w, DONE)] });
   assert.equal(res.status, 0, res.out);
-  assert.ok(res.out.includes(`session ${name} (pane w1:p2) as the producer`), res.out);
+  assert.ok(res.out.includes(`session ${name} (pane w1:p2) as the implementer`), res.out);
 });
 
 scenario("a host that cannot reach the other folder is refused by name", async (make) => {
@@ -785,7 +564,7 @@ scenario("Grok reviews from the checkout, read-only and with no folder argument,
     fs.writeFileSync(w.task, taskText({ role, host: "Grok" }));
     const dry = await relay(w, { args: ["--dry-run"] });
     assert.equal(dry.status, 0, dry.out);
-    assert.match(dry.out, new RegExp(`^.*launch: herdr agent start sp-\\w+-0042-${role} --kind grok --pane <new> -- ${flags}$`, "m"));
+    assert.match(dry.out, new RegExp(`^.*launch: herdr agent start sp-\\w+-0042-${role}-impl --kind grok --pane <new> -- ${flags}$`, "m"));
   }
 
   // The same host is still not adopted as the producer.
@@ -795,7 +574,7 @@ scenario("Grok reviews from the checkout, read-only and with no folder argument,
   const res = await relay(w, { prompts: [":", becomes(w, DONE)] });
   assert.equal(res.status, 0, res.out);
   assert.match(res.calls, new RegExp(`^tab create .*--cwd ${w.code} `, "m"));
-  assert.match(launchOf(res), /^agent start sp-\w+-0042-reviewer --kind grok /);
+  assert.match(launchOf(res), /^agent start sp-\w+-0042-reviewer-impl --kind grok /);
   assert.equal(launchOf(res).split(" -- ")[1], flags);
   assert.deepEqual(captureNames(w), [COUNTED]);
   assert.equal(fs.readFileSync(path.join(w.captures, COUNTED), "utf8").trim(), answer("APPROVED").trim());
@@ -836,7 +615,7 @@ scenario("a run stops at the limit the line gives, in both phases, and at the op
     const w = make({ task: { handoff: "HX-003", next: "HX-004", type } });
     limitLine(w, line);
     keep(w, `HX-002-${phase}-review.txt`);
-    const res = await relay(w, { args, output: answer("CHANGES_REQUESTED"), prompts: [":", becomes(w, { handoff: "HX-004", next: "HX-006", type })] });
+    const res = await relay(w, { args, output: answer("CHANGES_REQUESTED"), agents: [session(w, { name: agentNames("sp", w.code, "0042").for(authorRole(phase)) })], prompts: [":", becomes(w, { handoff: "HX-004", next: "HX-006", type })] });
     assert.ok(res.out.includes(` review limit: ${limit} per phase (${origin})\n`), res.out);
     assert.ok(res.out.includes(` ${phase} phase: review 2 of ${limit}; captured so far: HX-002\n`), res.out);
     assertStop(res, new RegExp(`${phase} review limit \\(${limit}\\) reached: HX-002, HX-004 `));
@@ -856,7 +635,7 @@ scenario("the last review the line allows leads to the bound arbiter", async (ma
   });
   assert.equal(res.status, 0, res.out);
   assert.match(res.calls, /This was review 2 of 2 for the implementation phase and it did not approve\./);
-  assert.match(res.calls, /^agent start sp-\w+-0042-arbiter --kind grok /m);
+  assert.match(res.calls, /^agent start sp-\w+-0042-arbiter-impl --kind grok /m);
   assert.deepEqual(captureNames(w), [COUNTED, "HX-004-implementation-review.txt", "HX-005-implementation-arbitration.txt"]);
 });
 
@@ -938,20 +717,6 @@ scenario("the herdr action runs the task it finds in the operational root", asyn
   assert.match(act(local).calls, /&& spartan-relay 'spartan\/tasks\/0042-x\.md'/);
 });
 
-// One writable round on a producer the relay opens itself.
-const producerOf = (w) => agentNames("sp", w.code, "0042").for("producer");
-const HX3_DONE = { handoff: "HX-003", next: "none", status: "completed" };
-const opening = (w, agent_status = "idle", over = {}) => listing([session(w, { name: producerOf(w), pane_id: "w1:p9", agent_status, ...over })]);
-const NOT_READY = failure("agent_not_ready", "agent needs attention");
-const TYPES = /^(?:agent prompt|agent send-keys|agent send-text|pane send-keys|pane send-text|pane run)\b/;
-const typed = (res) => res.calls.split("\n").filter((l) => TYPES.test(l));
-const notified = (res) => res.calls.split("\n").filter((l) => l.startsWith("notification show"));
-// How often the new session's screen was read before anything was typed.
-const readsBefore = (w, res) => {
-  const lines = res.calls.split("\n");
-  const first = lines.findIndex((l) => TYPES.test(l));
-  return lines.slice(0, first < 0 ? lines.length : first).filter((l) => l.startsWith(`agent read ${producerOf(w)} `)).length;
-};
 const SETTLED = 11; // readings a second apart that span the settling time
 
 function assertWentOn(w, res, { questionReads, titles }) {
@@ -1018,7 +783,7 @@ scenario("a question that is drawn late, follows another one, or arrives as agen
 
 scenario("a fresh reviewer is waited for as well", async (make) => {
   const w = make();
-  const name = agentNames("sp", w.code, "0042").for("reviewer");
+  const name = agentNames("sp", w.code, "0042").for("reviewer-implementation");
   const res = await relay(w, {
     opened: [listing([session(w), session(w, { name, pane_id: "w1:p9" })])],
     screens: { [name]: [ADDED, ORDINARY.claude()] },
@@ -1095,7 +860,7 @@ scenario("--no-pane-guard reads no screen while a session opens, and still waits
   assert.equal(res.status, 0, res.out);
   assert.doesNotMatch(res.calls, /^agent read/m);
   assert.equal(notified(res).length, 1);
-  assert.ok(res.calls.slice(0, res.calls.indexOf("agent prompt")).match(/^agent list/gm).length >= 2 + SETTLED, res.calls);
+  assert.ok(res.calls.slice(0, res.calls.indexOf("agent prompt")).match(/^api snapshot/gm).length >= 2 + SETTLED, res.calls);
 });
 
 scenario("a prompt that never started points at the pane first, and names a question that is open there", async (make) => {
@@ -1131,6 +896,4 @@ scenario("a disk without hard links stops the run before any agent opens", async
   assert.deepEqual(fs.readdirSync(path.dirname(lockOf(w))), []);
 });
 
-describe("tasks kept outside the checkout, the run lock, and sessions that ask a question as they open", { concurrency: 4 }, () => {
-  for (const [name, body] of scenarios) test(name, body);
-});
+runScenarios("tasks kept outside the checkout, the run lock, and sessions that ask a question as they open");

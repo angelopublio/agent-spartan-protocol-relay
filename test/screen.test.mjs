@@ -339,8 +339,8 @@ function fakeHerdr(dir, { producer, repo, screen }) {
     `#!/bin/sh
 echo "$@" >> ${JSON.stringify(log)}
 case "$1 $2" in
-  "agent list")
-    printf '{"result":{"agents":[{"name":"%s","pane_id":"w1:p7","agent":"codex","cwd":"%s","workspace_id":"w1"}]}}\\n' ${JSON.stringify(producer)} ${JSON.stringify(repo)}
+  "api snapshot")
+    printf '{"result":{"snapshot":{"panes":[],"agents":[{"name":"%s","pane_id":"w1:p7","agent":"codex","cwd":"%s","workspace_id":"w1"}]}}}\\n' ${JSON.stringify(producer)} ${JSON.stringify(repo)}
     ;;
   "agent read") cat ${JSON.stringify(path.join(dir, "screen.txt"))} ;;
   "agent get") printf '{"result":{"agent":{"agent_status":"done"}}}\\n' ;;
@@ -355,12 +355,12 @@ esac
 }
 
 function relay(fx, args, screen) {
-  const producer = execFileSync(process.execPath, [BIN, "agent-name", "0003", "producer"], { cwd: fx.repo, encoding: "utf8" }).trim();
+  const producer = execFileSync(process.execPath, [BIN, "agent-name", "0003", "implementer"], { cwd: fx.repo, encoding: "utf8" }).trim();
   const fake = fakeHerdr(fx.dir, { producer, repo: fx.repo, screen });
   const res = spawnSync(process.execPath, [BIN, fx.task, ...args], {
     cwd: fx.repo,
     encoding: "utf8",
-    env: { ...process.env, PATH: `${fake.bin}:${process.env.PATH}`, HERDR_ENV: "1", XDG_CONFIG_HOME: fx.dir },
+    env: { ...process.env, PATH: `${fake.bin}:${process.env.PATH}`, HERDR_ENV: "1", HERDR_PANE_ID: undefined, XDG_CONFIG_HOME: fx.dir },
   });
   return { ...res, calls: fs.readFileSync(fake.log, "utf8"), producer };
 }

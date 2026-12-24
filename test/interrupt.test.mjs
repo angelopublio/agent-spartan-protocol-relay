@@ -161,6 +161,7 @@ test("run publishes the round it dispatches and withdraws it when the agent is d
       namePrefix: "sp",
       requireEnvironment() {},
       describeLaunch: () => "",
+      confirm: () => ({ state: "live" }),
       findProducer: () => ({ ...PRODUCER }),
       startAgent() {
         throw new Error("the live producer should have been reused");
@@ -226,8 +227,8 @@ function fakeHerdr(dir, { producer, repo, mode }) {
     `#!/bin/sh
 echo "$@" >> ${JSON.stringify(log)}
 case "$1 $2" in
-  "agent list")
-    printf '{"result":{"agents":[{"name":"%s","pane_id":"w1:p7","agent":"claude","cwd":"%s","workspace_id":"w1"}]}}\\n' ${JSON.stringify(producer)} ${JSON.stringify(repo)}
+  "api snapshot")
+    printf '{"result":{"snapshot":{"panes":[],"agents":[{"name":"%s","pane_id":"w1:p7","agent":"claude","cwd":"%s","workspace_id":"w1"}]}}}\\n' ${JSON.stringify(producer)} ${JSON.stringify(repo)}
     ;;
   "agent prompt")
     : > ${JSON.stringify(ready)}
@@ -265,12 +266,12 @@ await import(${JSON.stringify(BIN)});
 // Starts the real binary on the fixture, in its own process group so one signal reaches the
 // child the round is blocked in, exactly as `C-c` in the relay pane does.
 function startRun({ dir, repo, task, mode = "block", entry = BIN }) {
-  const producer = agentNames("sp", repo, "0003").for("producer");
+  const producer = agentNames("sp", repo, "0003").for("implementer");
   const fake = fakeHerdr(dir, { producer, repo, mode });
   const child = spawn(process.execPath, [entry, task], {
     cwd: repo,
     detached: true,
-    env: { ...process.env, PATH: `${fake.bin}:${process.env.PATH}`, HERDR_ENV: "1", XDG_CONFIG_HOME: dir },
+    env: { ...process.env, PATH: `${fake.bin}:${process.env.PATH}`, HERDR_ENV: "1", HERDR_PANE_ID: undefined, XDG_CONFIG_HOME: dir },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const out = { stdout: "", stderr: "" };

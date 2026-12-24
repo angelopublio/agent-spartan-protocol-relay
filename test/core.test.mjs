@@ -12,7 +12,7 @@ import { parseTask, nextAction, lastVerdict, captureBodyLines, capturedTheRespon
 import { abandonedRound, afterReview, changedParts, folderFingerprint, persistPrompt, blockedStop } from "../src/core/relay.mjs";
 import { rerunNotes, stopMessage } from "../src/core/interrupt.mjs";
 import { reviewHistory, reviewCycle, readHistory, captureName, lostCaptureName, blockedCaptureName, countsFor, numberedName, recordedCapture } from "../src/core/history.mjs";
-import { agentNames, repoHash, taskNumber, requireRole, REPO_HASH_LENGTH, NAME_ROLES } from "../src/core/names.mjs";
+import { agentNames, authorRole, paneTitle, repoHash, sessionRole, taskNumber, requireRole, REPO_HASH_LENGTH, NAME_ROLES } from "../src/core/names.mjs";
 import { parseArgs, parseAgentNameArgs } from "../src/cli.mjs";
 import { choosePaneSplit, MIN_AGENT_COLS } from "../src/adapters/herdr/adapter.mjs";
 
@@ -364,7 +364,7 @@ test("atShellPrompt tells a free pane from one still running an agent", async ()
 });
 
 test("chooseAgentPane reuses a free pane of the same host before splitting another", async () => {
-  const { chooseAgentPane, agentLabel, MIN_AGENT_COLS } = await import("../src/adapters/herdr/adapter.mjs");
+  const { chooseAgentPane, hostMark, MIN_AGENT_COLS } = await import("../src/adapters/herdr/adapter.mjs");
   const pane = (id, width, height) => ({ pane_id: id, rect: { width, height } });
   const panes = [pane("cockpit", 200, 46), pane("free", 80, 30), pane("wider", 90, 30)];
   const reserved = new Set(["cockpit"]);
@@ -378,8 +378,8 @@ test("chooseAgentPane reuses a free pane of the same host before splitting anoth
     { split: { pane: "cockpit", direction: "right" } },
   );
   assert.equal(chooseAgentPane([pane("thin", 10, 10)], { reusable: () => true }), null);
-  assert.equal(agentLabel("Claude Code"), "sp-claude-code");
-  assert.equal(agentLabel("Grok"), "sp-grok");
+  assert.equal(hostMark("Claude Code"), "claude-code");
+  assert.equal(hostMark("Grok"), "grok");
 });
 
 test("awaitStart watches the input box on every step, not once per grace period", async () => {
@@ -469,12 +469,12 @@ test("releasePolicy closes the relay's producer pane only on a completed task", 
 test("agent names carry a stable per-repository hash, so two checkouts never collide", () => {
   const one = agentNames("sp", "/some/checkout", "0008");
   const other = agentNames("sp", "/another/checkout", "0008");
-  assert.match(one.for("owner"), /^sp-[a-z0-9]{4}-0008-owner$/);
+  assert.match(one.for("planner"), /^sp-[a-z0-9]{4}-0008-planner$/);
   assert.notEqual(one.hash, other.hash);
   for (const role of NAME_ROLES) assert.notEqual(one.for(role), other.for(role));
 
   // The same checkout always answers the same, call after call.
-  assert.equal(one.for("reviewer"), agentNames("sp", "/some/checkout", "0008").for("reviewer"));
+  assert.equal(one.for("reviewer-plan"), agentNames("sp", "/some/checkout", "0008").for("reviewer-plan"));
   assert.equal(repoHash("/some/checkout"), repoHash("/some/checkout"));
 
   // One character of difference is a different identity, and nothing but identity is carried:
@@ -485,7 +485,8 @@ test("agent names carry a stable per-repository hash, so two checkouts never col
     assert.equal(repoHash(repo).length, REPO_HASH_LENGTH);
   }
 
-  // The name the relay used before the hash existed, which adoption still falls back to.
+  // The names earlier versions gave, with the hash and before it existed, which are still found.
+  assert.equal(one.old("owner"), `sp-${one.hash}-0008-owner`);
   assert.equal(one.legacy("owner"), "sp-0008-owner");
   assert.equal(one.legacy("producer"), "sp-0008-producer");
 });
@@ -500,12 +501,12 @@ test("taskNumber reads the task number from a number or a task file path", () =>
 });
 
 test("parseAgentNameArgs takes one task and one known role", () => {
-  assert.deepEqual(parseAgentNameArgs(["0008", "owner"]), { task: "0008", taskNo: "0008", role: "owner" });
-  assert.throws(() => parseAgentNameArgs(["0008", "planner"]), Stop);
-  assert.throws(() => parseAgentNameArgs(["nope", "owner"]), Stop);
+  assert.deepEqual(parseAgentNameArgs(["0008", "planner"]), { task: "0008", taskNo: "0008", role: "planner" });
+  assert.throws(() => parseAgentNameArgs(["0008", "nobody"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["nope", "planner"]), Stop);
   assert.throws(() => parseAgentNameArgs(["0008"]), Stop);
-  assert.throws(() => parseAgentNameArgs(["0008", "owner", "extra"]), Stop);
-  assert.throws(() => parseAgentNameArgs(["--who", "owner"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["0008", "planner", "extra"]), Stop);
+  assert.throws(() => parseAgentNameArgs(["--who", "planner"]), Stop);
   for (const role of NAME_ROLES) assert.equal(requireRole(role), role);
 });
 
@@ -522,71 +523,161 @@ test("agent-name prints, in its own process, the name adoption looks for", async
     const printed = (cwd, args) => execFileSync(process.execPath, [cli, "agent-name", ...args], { cwd, encoding: "utf8" });
     const names = agentNames("sp", repo, "0008");
 
-    assert.equal(printed(repo, ["0008", "owner"]), `${names.for("owner")}\n`);
+    assert.equal(printed(repo, ["0008", "planner"]), `${names.for("planner")}\n`);
     for (const role of NAME_ROLES) assert.equal(printed(repo, ["0008", role]).trim(), names.for(role));
 
     // A deeper folder of the same checkout is the same repository, so it is the same name.
     const tasks = path.join(repo, "spartan", "tasks");
     fs.mkdirSync(tasks, { recursive: true });
-    assert.equal(printed(tasks, ["0008", "owner"]).trim(), names.for("owner"));
+    assert.equal(printed(tasks, ["0008", "planner"]).trim(), names.for("planner"));
 
     // Given the task file, it resolves the repository from that file, as a run does.
     const file = path.join(tasks, "0008-slug.md");
     fs.writeFileSync(file, "");
-    assert.equal(printed(os.tmpdir(), [file, "owner"]).trim(), names.for("owner"));
+    assert.equal(printed(os.tmpdir(), [file, "planner"]).trim(), names.for("planner"));
 
     // And that name is the one a run adopts.
-    const session = { name: names.for("owner").trim(), pane_id: "w1:p2", cwd: repo };
-    assert.equal(chooseProducer([session], { names, repo }).name, session.name);
+    const session = { name: names.for("planner").trim(), pane_id: "w1:p2", cwd: repo };
+    assert.equal(chooseProducer([session], { names, repo, role: "planner" }).name, session.name);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("adoption takes the new name first and falls back to the name used before the hash", async () => {
+test("a session name fits herdr, and only `implementation` is shortened in it", () => {
+  const names = agentNames("sp", "/some/checkout", "0008");
+  const endings = ["planner", "reviewer-plan", "arbiter-plan", "implementer", "reviewer-impl", "arbiter-impl"];
+  assert.deepEqual(NAME_ROLES.map((role) => names.for(role)), endings.map((end) => `sp-${names.hash}-0008-${end}`));
+  for (const role of NAME_ROLES) assert.match(names.for(role), /^[a-z][a-z0-9_-]{0,31}$/); // what herdr accepts
+  // The session of a writable round of any other role has one name, and `agent-name` prints none.
+  for (const role of ["verifier", "investigator", "reviewer"]) assert.equal(names.for(role), `sp-${names.hash}-0008-aux`);
+  // It is known by its form, also from another task or another checkout, and nothing else is.
+  for (const from of [names, agentNames("sp", "/some/checkout", "0011"), agentNames("sp", "/another/checkout", "0008")]) assert.equal(names.isAux(from.for("verifier")), true);
+  for (const name of [undefined, "my-aux", "aux", "sp-aux", "sp-0008-aux", "sp-abcde-0008-aux", "sp-ab1c-0008-aux-2", "x-sp-ab1c-0008-aux", ...NAME_ROLES.map((role) => names.for(role))]) assert.equal(names.isAux(name), false, name);
+  for (const role of ["verifier", "aux"]) assert.throws(() => requireRole(role), /is not an agent role; use one of/);
+});
+
+test("the role of a session comes from the action it takes", () => {
+  const role = (action, reviewKind, readOnly = false) => sessionRole({ role: action, readOnly, reviewKind });
+  for (const kind of ["plan", "implementation"]) {
+    for (const who of ["reviewer", "independent-reviewer", "verifier"]) assert.equal(role(who, kind, true), `reviewer-${kind}`);
+    assert.equal(role("arbiter", kind, true), `arbiter-${kind}`);
+    assert.equal(role("planner", kind), "planner");
+    assert.equal(role("implementer", kind), "implementer");
+    for (const who of ["investigator", "verifier", "reviewer"]) assert.equal(role(who, kind), who);
+  }
+  assert.deepEqual([authorRole("plan"), authorRole("implementation")], ["planner", "implementer"]);
+});
+
+test("a pane's title says the role, then the host and a short form of the model", () => {
+  const model = (kind, name) => paneTitle({ role: "planner", kind, model: name });
+  for (const [kind, name, short] of [
+    ["claude", "claude-opus-5-6", "claude opus"],
+    ["codex", "gpt-6.1-terra", "codex terra"],
+    ["codex", "gpt-5.6", "codex gpt-5.6"],
+    ["cursor", "cursor-grok-4.6-high-fast", "cursor grok"],
+    ["cursor", "composer-2.5", "cursor composer"],
+    ["grok", "grok-4.7", "grok 4.7"],
+  ]) assert.equal(model(kind, name), `planner (${short})`);
+  assert.equal(model("claude"), "planner (claude)");
+  assert.deepEqual(NAME_ROLES.map((role) => paneTitle({ role, kind: "claude", model: "claude-sonnet-5-6" })), [
+    "planner (claude sonnet)",
+    "reviewer plan (claude sonnet)",
+    "arbiter plan (claude sonnet)",
+    "implementer (claude sonnet)",
+    "reviewer implementation (claude sonnet)",
+    "arbiter implementation (claude sonnet)",
+  ]);
+  // The title is kept in a pane token too, and herdr cuts that at 80 characters.
+  assert.ok(model("other", "x".repeat(64)).length <= 80);
+  assert.equal(paneTitle({ role: "arbiter-implementation", kind: "other", model: "x".repeat(64) }).length, 80);
+});
+
+test("a word of an earlier version is refused with the roles that replace it", () => {
+  for (const [word, says] of [
+    ["owner", /planner, or implementer for a session that implements/],
+    ["producer", /use planner or implementer$/],
+    ["reviewer", /use reviewer-plan or reviewer-implementation$/],
+    ["arbiter", /use arbiter-plan or arbiter-implementation$/],
+    ["constructor", /use one of planner, reviewer-plan, arbiter-plan, implementer, reviewer-implementation, arbiter-implementation$/],
+  ]) assert.throws(() => requireRole(word), (e) => e instanceof Stop && says.test(e.message));
+});
+
+test("a pane is the relay's only with both marks and the title the marks say", async () => {
+  const { isMarked } = await import("../src/adapters/herdr/adapter.mjs");
+  const tokens = { "spartan-relay-host": "claude-code", "spartan-relay-title": "planner (claude opus)" };
+  const pane = { label: "planner (claude opus)", tokens };
+  assert.equal(isMarked(pane), true);
+  assert.equal(isMarked(pane, "Claude Code"), true);
+  assert.equal(isMarked(pane, "Codex"), false);
+  assert.equal(isMarked({ ...pane, label: "mine" }), false);
+  assert.equal(isMarked({ label: undefined, tokens: { "spartan-relay-host": "claude-code" } }), false);
+  assert.equal(isMarked({ label: "planner (claude opus)" }), false);
+  assert.equal(isMarked({ label: "sp-claude-code" }, "Claude Code"), false);
+  assert.equal(isMarked(undefined), false);
+});
+
+test("confirm says who is in a pane, and unknown only after three more tries", async () => {
+  const { confirm } = await import("../src/adapters/herdr/adapter.mjs");
+  const known = { name: "a", pane: "p1" };
+  const seen = (list) => confirm(known, { read: () => ({ agents: list, panes: [] }), wait: () => assert.fail("waited") });
+  const at = (name, pane_id) => ({ name, pane_id });
+  assert.equal(seen([at("a", "p1")]).state, "live");
+  assert.deepEqual([seen([at("a", "p2")]).state, seen([at("a", "p2")]).holder], ["gone", null]);
+  assert.deepEqual([seen([at("b", "p1"), at("a", "p2")]).state, seen([at("b", "p1")]).holder.name], ["gone", "b"]);
+  assert.equal(seen([{ pane_id: "p1" }]).state, "gone");
+  assert.equal(confirm({ name: null, pane: "p1" }, { read: () => ({ agents: [{ pane_id: "p1" }], panes: [] }) }).state, "live");
+
+  const failing = (times) => {
+    const waits = [];
+    let calls = 0;
+    const read = () => {
+      if (calls++ < times) throw new Error("no answer");
+      return { agents: [at("a", "p1")], panes: [] };
+    };
+    return [confirm(known, { read, wait: (ms) => waits.push(ms) }), waits];
+  };
+  assert.deepEqual([failing(3)[0].state, failing(3)[1]], ["live", [2000, 2000, 2000]]);
+  const [unknown, waits] = failing(4);
+  assert.deepEqual([unknown.state, unknown.why, waits.length], ["unknown", "no answer", 3]);
+});
+
+test("adoption takes the role's own name first and falls back to the names of earlier versions", async () => {
   const { chooseProducer } = await import("../src/adapters/herdr/adapter.mjs");
   const repo = "/some/checkout";
   const names = agentNames("sp", repo, "0008");
   const session = (name, cwd = repo) => ({ name, pane_id: `pane-${name}`, cwd });
-  const pick = (list) => chooseProducer(list, { names, repo });
+  const pick = (list, over = {}) => chooseProducer(list, { names, repo, role: "planner", ...over });
 
-  // The relay's own producer from an earlier run comes before a session it adopted.
-  assert.deepEqual(pick([session(names.for("owner")), session(names.for("producer"))]), {
-    agent: session(names.for("producer")),
-    name: names.for("producer"),
-    owned: true,
+  // In order: each one wins over all that follow it, wherever it is in the list.
+  const order = [[names.for("planner"), null], [names.old("producer"), "producer"], [names.old("owner"), "owner"], ["sp-0008-producer", "producer"], ["sp-0008-owner", "owner"]];
+  order.forEach(([name, word], i) => {
+    const list = order.slice(i).map(([n]) => session(n)).reverse();
+    assert.deepEqual(pick(list), { agent: session(name), name, word });
   });
 
-  // An adopted session: found by name, and never the relay's to close.
-  assert.deepEqual(pick([session(names.for("owner"))]), {
-    agent: session(names.for("owner")),
-    name: names.for("owner"),
-    owned: false,
-  });
+  // The other author's name is not this role's, and a reviewer's never is.
+  for (const role of NAME_ROLES.filter((r) => r !== "planner")) assert.equal(pick([session(names.for(role))]), null);
+  assert.equal(pick([session(names.for("implementer"))], { role: "implementer" }).name, names.for("implementer"));
 
-  // A planner session started before the upgrade is still adopted, so the run continues in it
-  // instead of silently starting a second producer beside it.
-  assert.deepEqual(pick([session("sp-0008-owner")]), {
-    agent: session("sp-0008-owner"),
-    name: "sp-0008-owner",
-    owned: false,
-  });
-  // A producer left by a pre-upgrade run is still the relay's own, so it may still be closed.
-  assert.equal(pick([session("sp-0008-producer")]).owned, true);
+  // A protected pane and a session set aside are passed over, and the next name is taken.
+  const both = [session(names.for("planner")), session(names.old("owner"))];
+  assert.equal(pick(both, { isProtected: (id) => id === `pane-${names.for("planner")}` }).name, names.old("owner"));
+  assert.equal(pick(both, { aside: [{ name: names.for("planner"), pane: `pane-${names.for("planner")}` }] }).name, names.old("owner"));
+  // Set aside is a name in a pane: the same name elsewhere is somebody else.
+  assert.equal(pick(both, { aside: [{ name: names.for("planner"), pane: "elsewhere" }] }).name, names.for("planner"));
+  // Whether a pane is protected is asked only about a session that matches.
+  assert.equal(pick([session("someone")], { isProtected: () => assert.fail("asked") }), null);
 
-  // The current name wins whenever a session carries it.
-  assert.equal(pick([session("sp-0008-owner"), session(names.for("owner"))]).name, names.for("owner"));
-  assert.equal(pick([session("sp-0008-producer"), session(names.for("owner"))]).name, names.for("owner"));
-
-  // Another checkout's session at the same task number is not this run's producer: that
+  // Another checkout's session at the same task number is not this run's planner: that
   // confusion is the defect the hash exists to prevent.
   const elsewhere = agentNames("sp", "/another/checkout", "0008");
-  assert.equal(pick([session(elsewhere.for("owner")), session(elsewhere.for("producer"))]), null);
+  assert.equal(pick([session(elsewhere.for("planner")), session(elsewhere.old("owner")), session(elsewhere.old("producer"))]), null);
   assert.equal(pick([]), null);
   assert.equal(pick([{ pane_id: "w1:p9", cwd: repo }]), null);
 });
 
-// `herdr agent list` is machine-wide and a legacy name carries no repository, so the
+// herdr's list of agents is machine-wide and a legacy name carries no repository, so the
 // compatibility fallback is scoped by the session's own cwd. Without that, another checkout's
 // pre-upgrade session would be adopted and this run's persistence prompts would write this
 // task's review results into that repository's task file.
@@ -595,7 +686,7 @@ test("a legacy name is adopted only from a session working in this repository", 
   const repo = "/some/checkout";
   const names = agentNames("sp", repo, "0008");
   const session = (name, cwd) => ({ name, pane_id: `pane-${name}`, cwd });
-  const pick = (list) => chooseProducer(list, { names, repo });
+  const pick = (list) => chooseProducer(list, { names, repo, role: "implementer" });
 
   for (const legacy of ["sp-0008-owner", "sp-0008-producer"]) {
     // Inside the repository: adopted, from its root and from a subdirectory of it.
@@ -615,8 +706,8 @@ test("a legacy name is adopted only from a session working in this repository", 
   // one in the wrong repository: the fallback narrows, it never redirects.
   assert.equal(pick([session("sp-0008-producer", "/another/checkout"), session("sp-0008-owner", "/another/checkout")]), null);
 
-  // The current name carries the repository in its hash, so it is matched on the name alone.
-  assert.equal(pick([{ name: names.for("owner"), pane_id: "w1:p2" }]).name, names.for("owner"));
+  // The other names carry the repository in their hash, so they are matched on the name alone.
+  for (const name of [names.for("implementer"), names.old("owner")]) assert.equal(pick([{ name, pane_id: "w1:p2" }]).name, name);
 
   assert.equal(inRepo(repo, repo), true);
   assert.equal(inRepo(repo, `${repo}/sub`), true);
