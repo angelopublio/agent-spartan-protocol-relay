@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.5.0...v0.6.0) (2026-12-24)
+
+
+### Features
+
+* name agent sessions by role and leave the cockpit alone ([301d435](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/301d435bb0bfff8b9acca7344d3bf5c63be2f64d))
+
 ## [0.5.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.4.0...v0.5.0) (2026-12-23)
 
 
