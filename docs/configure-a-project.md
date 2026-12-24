@@ -23,9 +23,9 @@ The **cockpit** is the agent session that conducts a task with the `spartan-rela
 | --- | --- | --- | --- | --- |
 | planner | Claude Code | personal | claude-opus-5 | high |
 | reviewer.plan | Codex | personal | gpt-6.1-terra | medium |
+| arbiter.plan | Codex | personal | gpt-6.1-terra | high |
 | implementer | Claude Code | personal | claude-opus-5 | high |
 | reviewer.implementation | Codex | personal | gpt-6.1-terra | high |
-| arbiter.plan | Codex | personal | gpt-6.1-terra | high |
 | arbiter.implementation | Claude Code | personal | claude-opus-5 | high |
 ```
 
@@ -41,11 +41,14 @@ The **cockpit** is the agent session that conducts a task with the `spartan-rela
 | --- | --- |
 | `planner` | Writes the plan and the task file. |
 | `reviewer.plan` | Reviews the plan, in a new read-only session each time. |
+| `arbiter.plan` | Rules once on the plan when its phase reaches its limit of reviews. Without the row, the run stops there and you decide. |
 | `implementer` | Does the work. |
 | `reviewer.implementation` | Reviews the work, in a new read-only session each time. |
-| `arbiter.plan`, `arbiter.implementation` | Rules once when that phase reaches its limit of reviews. Without the row, the run stops there and you decide. |
+| `arbiter.implementation` | Rules once on the work, in the same way. |
 
-A role without a row follows the `- Host:` line of the task's handoff and that host's default model. When the table and the handoff name different hosts, the table wins and the relay says so. With the tasks in another folder, not every host can take every role: see [Keep the tasks in another folder](../README.md#keep-the-tasks-in-another-folder).
+The order of the rows has no meaning for the relay.
+
+A role without a row follows the `- Host:` line of the task's handoff and that host's default model. Bind `planner` and `implementer` all the same: when a review result has to be recorded and that session is no longer live, the relay opens a new one from the row, and without the row it stops. When the table and the handoff name different hosts, the table wins and the relay says so. With the tasks in another folder, not every host can take every role: see [Keep the tasks in another folder](../README.md#keep-the-tasks-in-another-folder).
 
 ### Client context
 

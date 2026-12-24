@@ -6,6 +6,7 @@ import { stopIfSignalled } from "../../core/interrupt.mjs";
 import { accessArgs, hostForKind } from "../../core/hosts.mjs";
 import { inRepo, sessionMismatch } from "../../core/roots.mjs";
 import { modelArgs } from "../../core/bindings.mjs";
+import { isAuthor, paneTitle, whose } from "../../core/names.mjs";
 import { captureBodyLines, capturedTheResponse } from "../../core/task.mjs";
 import { SCREEN_LINES, guardNotice, guardStop, hasPendingPaste, screenGuard, startupEnded, startupNotice } from "../../core/host-screen.mjs";
 
@@ -19,7 +20,9 @@ export const NAME_PREFIX = "sp";
 export const MIN_AGENT_COLS = 60;
 const MIN_AGENT_ROWS = 12;
 
-// Panes the human keeps for themselves; the relay never splits them.
+// Panes the human keeps for themselves. The relay splits them only when no other pane fits, and
+// never adopts, renames or closes the session in one, unless --producer names it or the relay
+// opened it itself.
 const RESERVED_LABELS = new Set(["cockpit", "relay"]);
 
 // herdr gives a prompted agent a few seconds to show activity, and a cold host can take
@@ -38,6 +41,16 @@ export const SETTLE_MS = 10_000;
 // How often the relay looks at a session it has just opened, until no question has been seen
 // for the settling time.
 const STARTUP_POLL_MS = 1_000;
+
+// A look that decides who a session is gets this many more tries, this far apart.
+const RETRIES = 3;
+const RETRY_MS = 2_000;
+
+// The relay marks a pane it opens with two pane tokens: the host the pane was opened for, and
+// the title it was given. herdr keeps both on the pane until the pane closes or herdr restarts.
+const MARK_SOURCE = "spartan-relay";
+const HOST_MARK = "spartan-relay-host";
+const TITLE_MARK = "spartan-relay-title";
 
 class HerdrError extends Error {
   constructor(code, message) {
@@ -101,29 +114,100 @@ function agentStatus(name) {
 }
 
 // Waits while the human answers an approval or question in the agent's pane.
-function waitForHuman(agent) {
+function waitForHuman(agent, round) {
   notify("spartan-relay", `${agent.name} (${agent.host}, pane ${agent.pane}) is waiting for your answer`);
-  herdr(["agent", "wait", agent.name, "--until", "done", "--until", "idle"]);
+  try {
+    herdr(["agent", "wait", agent.name, "--until", "done", "--until", "idle"]);
+  } catch (e) {
+    lostTrack(agent, e, round);
+  }
   log(`▶  ${agent.name} settled; continuing`);
 }
 
-function liveAgents() {
-  return herdr(["agent", "list"])?.result?.agents || [];
+// Every pane and every live agent, from one answer, so that a title, a mark and a session are always
+// judged as they were at the same moment. An empty list says an agent is gone, so an answer without
+// both lists is a failure and not an empty one.
+function snapshot() {
+  const { panes, agents } = herdr(["api", "snapshot"])?.result?.snapshot || {};
+  if (!Array.isArray(panes) || !Array.isArray(agents)) throw new HerdrError("herdr_failed", "herdr api snapshot returned no lists of panes and agents");
+  return { panes, agents };
 }
 
-// The live agents, or a failure when herdr's answer holds no list. An empty list says an agent
-// is gone, so an answer that says nothing must not be read as one.
-function listedAgents() {
-  const agents = herdr(["agent", "list"])?.result?.agents;
-  if (!Array.isArray(agents)) throw new HerdrError("herdr_failed", "herdr agent list returned no list of agents");
-  return agents;
+// A look that a decision rests on. A further try reads everything again.
+function look({ read = snapshot, wait = sleep } = {}) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return read();
+    } catch (e) {
+      stopIfSignalled(e);
+      if (e instanceof Stop || tries === RETRIES) throw e;
+      wait(RETRY_MS);
+    }
+  }
+}
+
+// A look the run cannot go on without. Every caller takes it before it opens or types anything.
+function needed() {
+  try {
+    return look();
+  } catch (e) {
+    stopIfSignalled(e);
+    if (e instanceof Stop) throw e;
+    throw new Stop(`herdr could not list the panes and agents: ${e.message}. Nothing was sent; run the same command again once herdr answers`);
+  }
+}
+
+const paneOf = (seen, id) => seen.panes.find((p) => p.pane_id === id);
+
+// The panes whose session the relay leaves alone: the human's `cockpit` and `relay`, and the one
+// the relay itself runs in.
+const isProtected = (seen, id) => id === process.env.HERDR_PANE_ID || RESERVED_LABELS.has((paneOf(seen, id)?.label || "").toLowerCase());
+
+const sameName = (a, b) => (a || null) === (b || null);
+const nameOf = (a) => a.name || "an unnamed agent";
+const isSession = (s) => (a) => Boolean(s) && a.pane_id === s.pane && sameName(a.name, s.name);
+
+// Whether a session the relay knows is still in the pane it knows it in: `live`, `gone`, or
+// `unknown` when herdr gives no valid answer. herdr finds a session by its name alone, and that
+// name can have moved to another pane since, the cockpit's included, so this stands right
+// before everything that types into a session, renames it or closes its pane, and before a round
+// counts. It says who is there, never that an action is allowed: that is judged from `seen`, the
+// same look. `holder` is the session that pane holds now.
+export function confirm(session, how) {
+  try {
+    const seen = look(how);
+    const live = seen.agents.find(isSession(session));
+    return { state: live ? "live" : "gone", holder: live || seen.agents.find((a) => a.pane_id === session.pane) || null, seen };
+  } catch (e) {
+    stopIfSignalled(e);
+    if (e instanceof Stop) throw e;
+    return { state: "unknown", holder: null, seen: null, why: e.message };
+  }
+}
+
+// Goes on only while the session is where the relay knows it. Once a prompt was `typed`, nobody
+// can tell whether the work had begun, so the round is not given to anybody else.
+function requireLive(agent, { id, typed }) {
+  const { state, holder, why } = confirm(agent);
+  if (state === "live") return;
+  const what = state === "unknown" ? `herdr could not say whether ${agent.name} is still in pane ${agent.pane} (${why})` : `${agent.name} is no longer in pane ${agent.pane}, which now holds ${holder ? nameOf(holder) : "no agent"}`;
+  if (!typed) throw new Stop(`${id} was not sent: ${what}. Nothing was typed; run the same command again`, { notSent: true });
+  throw new Stop(`${id}'s prompt went to ${agent.name}, and ${what}, so whether that round ran is unknown. Read that pane and the task file before you run the same command again`);
+}
+
+// A herdr call about a session that failed: usually because the session has gone.
+function lostTrack(agent, e, { id, typed }) {
+  stopIfSignalled(e);
+  if (e instanceof Stop) throw e;
+  requireLive(agent, { id, typed });
+  throw new Stop(`herdr could not follow ${agent.name} in pane ${agent.pane} during ${id}: ${e.message}. ${typed ? "Read that pane and the task file before you run the same command again" : "Nothing was typed; run the same command again"}`, { notSent: !typed });
 }
 
 // Whether the agent of a round that never came back is out of the way: `gone`, `settled`, or
 // the state it is in instead. It is looked up by name and by pane, and every match has to have
 // finished. A finish counts only when it holds for the settling time, as it does for a round
 // this run dispatched.
-export function agentState({ agent, pane }, { list = listedAgents, wait = sleep } = {}) {
+export function agentState({ agent, pane }, { list = () => snapshot().agents, wait = sleep } = {}) {
   const finished = (a) => a.agent_status === "idle" || a.agent_status === "done";
   const look = () => {
     const matches = list().filter((a) => a.name === agent || a.pane_id === pane);
@@ -153,11 +237,17 @@ export function choosePaneSplit(panes, reserved = new Set()) {
   return splitOf(panes.filter((p) => !reserved.has(p.pane_id))) || splitOf(panes);
 }
 
-// The relay labels every pane it opens for an agent with the host that pane was opened for,
-// so a later round reuses the pane instead of splitting another one. The host is part of the
-// label because a pane keeps the environment of the host it was created with.
-export function agentLabel(host) {
-  return `${NAME_PREFIX}-${host.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
+// The host a pane was opened for, as its mark says it. A pane is used again only for the same
+// host, because it keeps the environment of the host it was created with.
+export function hostMark(host) {
+  return host.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+// A pane this relay opened, for `host` when one is given, that nobody has retitled since. A pane
+// the human opened has no marks, and one they retitled no longer matches its own.
+export function isMarked(pane, host = null) {
+  const marks = pane?.tokens || {};
+  return Boolean(marks[HOST_MARK]) && (!host || marks[HOST_MARK] === hostMark(host)) && Boolean(marks[TITLE_MARK]) && marks[TITLE_MARK] === pane.label;
 }
 
 // herdr starts an agent only in a pane that is at its interactive shell prompt, where the
@@ -179,89 +269,201 @@ export function chooseAgentPane(panes, { reserved = new Set(), reusable = () => 
   return split ? { split } : null;
 }
 
-function agentPane(state, host, env) {
-  const label = agentLabel(host);
-  const listed = herdr(["pane", "list"])?.result?.panes || [];
-  const byId = new Map(listed.map((p) => [p.pane_id, p]));
-  const busy = new Set(liveAgents().map((a) => a.pane_id));
-  const atPrompt = (id) => {
-    try {
-      return atShellPrompt(herdr(["pane", "process-info", "--pane", id])?.result?.process_info);
-    } catch {
-      return false;
-    }
+// Makes a call the relay can do without: its answer, or null when it failed.
+function worked(args) {
+  try {
+    return herdr(args);
+  } catch (e) {
+    stopIfSignalled(e);
+    if (e instanceof Stop) throw e;
+    return null;
+  }
+}
+
+// Finds or opens the pane for a new session, and titles and marks it. Returns what `requireFree`
+// needs to judge that pane later: its id, the title it is known by, and the session it is for.
+function agentPane(state, { host, kind, name, title, env }) {
+  // The title stays the one the pane had when herdr does not give it the new one. A title or marks
+  // that herdr refuses leave the two different: the pane is then not used again, and nothing worse.
+  const dress = (p, judged = false) => {
+    if (!p?.pane_id) return null;
+    const opened = { pane: p.pane_id, title: p.label || null, name, kind };
+    if (!judged) requireFree(opened);
+    if (worked(["pane", "rename", opened.pane, title])) opened.title = title;
+    requireFree(opened);
+    worked(["pane", "report-metadata", opened.pane, "--source", MARK_SOURCE, "--token", `${HOST_MARK}=${hostMark(host)}`, "--token", `${TITLE_MARK}=${title}`]);
+    return opened;
   };
-  // A pane is free when this relay opened it for the same host, no agent runs in it any more,
-  // it still sits in the repository, and its shell is back at its prompt.
-  const reusable = (p) => Boolean(p) && (p.label || "").toLowerCase() === label && !busy.has(p.pane_id) && p.cwd === state.repo && atPrompt(p.pane_id);
-  const opened = (pane) => {
-    if (pane) {
-      try {
-        herdr(["pane", "rename", pane, label]);
-      } catch {
-        /* the label only helps the next round find this pane */
+  const split = ({ pane, direction }) => dress(herdr(["pane", "split", pane, "--direction", direction, "--cwd", state.repo, "--no-focus", ...env])?.result?.pane);
+  // Opens the pane `pick` chooses from one look. A pane is free when this relay opened it for the
+  // same host, it still has the title it was given, no agent runs in it any more, it still sits in
+  // the repository, and its shell is back at its prompt. That last one is a call of its own, so a
+  // pane is used only when the look after it chooses the same one, and is passed over otherwise.
+  const place = (pick, where = "") => {
+    const busy = new Set();
+    for (let ready = null; ; ) {
+      const seen = needed();
+      const choice = pick(seen, (p) => isMarked(p, host) && !busy.has(p.pane_id) && !seen.agents.some((a) => a.pane_id === p.pane_id) && p.cwd === state.repo);
+      if (!choice?.reuse) return choice && split(choice.split);
+      if (choice.reuse === ready) {
+        log(`   reusing pane ${ready}${where}, left free by an earlier ${host} round`);
+        return dress(paneOf(seen, ready), true);
       }
+      ready = atShellPrompt(worked(["pane", "process-info", "--pane", choice.reuse])?.result?.process_info) ? choice.reuse : null;
+      if (!ready) busy.add(choice.reuse);
     }
-    return pane;
   };
+
   const here = process.env.HERDR_PANE_ID;
   if (here) {
     const panes = herdr(["pane", "layout", "--pane", here])?.result?.layout?.panes || [];
-    const reserved = new Set(panes.map((p) => p.pane_id).filter((id) => RESERVED_LABELS.has((byId.get(id)?.label || "").toLowerCase()) || id === here));
-    const choice = chooseAgentPane(panes, { reserved, reusable: (p) => reusable(byId.get(p.pane_id)) });
-    if (choice?.reuse) {
-      log(`   reusing pane ${choice.reuse}, left free by an earlier ${host} round`);
-      return choice.reuse;
-    }
-    if (choice?.split) {
-      const pane = opened(herdr(["pane", "split", choice.split.pane, "--direction", choice.split.direction, "--cwd", state.repo, "--no-focus", ...env])?.result?.pane?.pane_id);
-      if (pane) return pane;
-    }
+    const pane = place((seen, isFree) => chooseAgentPane(panes, {
+      reserved: new Set(panes.map((p) => p.pane_id).filter((id) => isProtected(seen, id))),
+      reusable: (p) => isFree(paneOf(seen, p.pane_id)),
+    }));
+    if (pane) return pane;
   }
   const ws = process.env.HERDR_WORKSPACE_ID;
   const tabLabel = `${NAME_PREFIX}-${state.taskNo}`;
   const tab = (herdr(["tab", "list", ...(ws ? ["--workspace", ws] : [])])?.result?.tabs || []).find((t) => t.label === tabLabel);
-  let pane;
-  if (tab) {
-    const inTab = listed.filter((p) => p.tab_id === tab.tab_id);
-    if (!inTab.length) throw new Stop(`tab ${tabLabel} has no pane to split`);
-    const free = inTab.find(reusable);
-    if (free) {
-      log(`   reusing pane ${free.pane_id} in tab ${tabLabel}, left free by an earlier ${host} round`);
-      return free.pane_id;
-    }
-    pane = opened(herdr(["pane", "split", inTab[inTab.length - 1].pane_id, "--direction", "down", "--cwd", state.repo, "--no-focus", ...env])?.result?.pane?.pane_id);
-  } else {
-    pane = opened(herdr(["tab", "create", ...(ws ? ["--workspace", ws] : []), "--label", tabLabel, "--cwd", state.repo, "--no-focus", ...env])?.result?.root_pane?.pane_id);
-  }
-  if (!pane) throw new Stop(`could not open a pane for the agent in tab ${tabLabel}`);
   log(`   no free pane in this tab is ${MIN_AGENT_COLS} columns wide, so the agent opens in tab ${tabLabel}`);
+  if (!tab) needed(); // no tab opens either while herdr does not answer
+  const pane = tab
+    ? place((seen, isFree) => {
+        const inTab = seen.panes.filter((p) => p.tab_id === tab.tab_id);
+        if (!inTab.length) throw new Stop(`herdr lists no pane in tab ${tabLabel}, so there is none to split`);
+        const free = inTab.find(isFree);
+        return free ? { reuse: free.pane_id } : { split: { pane: inTab.at(-1).pane_id, direction: "down" } };
+      }, ` in tab ${tabLabel}`)
+    : dress(herdr(["tab", "create", ...(ws ? ["--workspace", ws] : []), "--label", tabLabel, "--cwd", state.repo, "--no-focus", ...env])?.result?.root_pane);
+  if (!pane) throw new Stop(`could not open a pane for the agent in tab ${tabLabel}`);
   return pane;
 }
 
-function release(agent) {
-  if (!agent?.owned) return;
+// Closes a pane, and says whether it is closed: it is also when it was gone already.
+function closePane({ name, pane }) {
   try {
-    herdr(["pane", "close", agent.pane]);
+    herdr(["pane", "close", pane]);
   } catch (e) {
-    stopIfSignalled(e); // otherwise: already gone
+    stopIfSignalled(e);
+    if (e.code !== "pane_not_found") {
+      log(`!  pane ${pane} of ${name} is still open: herdr could not close it (${e.message})`);
+      return false;
+    }
   }
+  return true;
 }
 
-function startAgent(state, host, mode, name, binding) {
+// Closes the pane of a session the relay may close, and says whether it did. A pane that holds
+// another session by now stays open, and so does one herdr says nothing about. `refuse` judges the
+// pane from the same look, and gives the stop for a session that is not the relay's to close.
+function release(agent, refuse = () => null) {
+  if (!agent?.owned) return false;
+  const { state, holder, seen, why } = confirm(agent);
+  if (state === "unknown" || (state === "gone" && holder)) {
+    log(`!  pane ${agent.pane} of ${agent.name} stays open: ${holder ? `it now holds ${nameOf(holder)}` : `herdr could not say what is in it (${why})`}`);
+    return false;
+  }
+  const no = refuse(seen);
+  if (no && state === "live") throw no;
+  return !no && closePane(agent);
+}
+
+// Stops unless a pane opened for a session is still free for it: no agent is in it, and it has the
+// title the relay knows it by. Until herdr has started the session nothing in that pane is the
+// relay's, whatever name it has. `cause` is why an earlier try failed.
+function requireFree({ pane, title, name, kind }, cause = "") {
+  const { state, holder, seen, why } = confirm({ name, pane });
+  const now = seen && paneOf(seen, pane);
+  let not = null;
+  if (state === "unknown") not = `herdr could not say what is in it (${why})`;
+  else if (holder) not = `it now holds ${nameOf(holder)}`;
+  else if (!now) not = "herdr does not list it any more";
+  else if ((now.label || null) !== title) not = title ? `it is no longer titled "${title}"` : `it is now titled "${now.label}"`;
+  if (not) throw new Stop(`could not start ${kind} as ${name}${cause}. Pane ${pane} was left as it is, because ${not}`);
+}
+
+// Takes the name off a session that stays open. Nothing is cleared once the session has gone:
+// whoever has the name now is somebody else. Nor is it in a pane that is protected by now, unless
+// --producer gave the session; `refuse` makes the stop for that.
+function clearName(session, refuse) {
+  const { state, seen, why } = confirm(session);
+  if (state === "gone") return;
+  if (state === "live" && !session.given && isProtected(seen, session.pane)) throw refuse(session.pane);
+  try {
+    if (state === "unknown") throw new Error(why);
+    herdr(["agent", "rename", session.pane, "--clear"]);
+  } catch (e) {
+    stopIfSignalled(e);
+    throw new Stop(`could not take the name ${session.name} from the session in pane ${session.pane}: ${e.message}. Nothing was opened; run the same command again`);
+  }
+  log(`   the session in pane ${session.pane} stays open and gives up the name ${session.name}, which a new session needs`);
+}
+
+// Makes the way free for a new session named `name`, or stops before anything is opened.
+//
+// A reviewer or an arbiter left open by an earlier run is closed when it is the relay's: it has a
+// name only earlier versions gave, or its pane carries the relay's marks. One with a current name
+// in any other pane may be the human's. The session of a writable round of another role is judged
+// like them. That is done for all of them before one is closed, and for each again right before it
+// is. The session in use as planner or implementer and those set aside are never leftovers. A
+// session set aside gives up the exact name; nobody else does. In a protected pane it keeps the
+// name as well, unless --producer gave that session.
+function freeName(state, role, name) {
+  const { names, repo, producer, aside } = state;
+  const seen = needed();
+  const byHand = (a) => `Close that session, or take its name off with \`herdr agent rename ${a.pane_id} --clear\`, and run the same command again`;
+  const word = /^(reviewer|arbiter)-/.exec(role)?.[1];
+
+  const holder = seen.agents.find((a) => a.name === name);
+  const yours = (pane) => new Stop(`pane ${pane} is yours and holds the name ${name}, which the new ${role} session needs, so nothing was opened. Take the name off with \`herdr agent rename ${pane} --clear\` and run the same command again${isAuthor(role) ? `, or pass --producer ${pane} to use that session` : ""}`);
+  const setAside = holder && aside.find((s) => !s.owned && isSession(s)(holder));
+  if (holder && isSession(producer)(holder)) {
+    throw new Stop(`${name}, the ${producer.role} in pane ${holder.pane_id}, has the name the new ${role} session needs, so nothing was opened. Take its name off with \`herdr agent rename ${holder.pane_id} --clear\` and run the same command again with --producer ${holder.pane_id}`);
+  }
+  if (holder && !setAside && isProtected(seen, holder.pane_id)) throw yours(holder.pane_id);
+
+  const current = word ? [names.for(`${word}-plan`), names.for(`${word}-implementation`)] : isAuthor(role) ? [] : [name];
+  const earlier = (a) => Boolean(word) && (a.name === names.old(word) || (a.name === names.legacy(word) && inRepo(repo, a.cwd)));
+  const leftovers = seen.agents.filter((a) => (current.includes(a.name) || earlier(a)) && ![producer, ...aside].some((s) => isSession(s)(a)) && !isProtected(seen, a.pane_id));
+  const notOurs = (a) => (now) => {
+    if (!isProtected(now, a.pane_id) && (!current.includes(a.name) || isMarked(paneOf(now, a.pane_id)))) return null;
+    return new Stop(`a live session named ${a.name} is in pane ${a.pane_id}, which the relay did not open or somebody retitled, so it may be yours and no ${word || role} was opened. ${byHand(a)}`);
+  };
+  for (const a of leftovers) {
+    const no = notOurs(a)(seen);
+    if (no) throw no;
+  }
+
+  if (setAside) clearName(setAside, yours); // which looks at its pane itself
+  for (const a of leftovers) {
+    if (release({ name: a.name, pane: a.pane_id, owned: true }, notOurs(a))) log(`   closed the ${word || "session"} left open by an earlier run (pane ${a.pane_id})`);
+  }
+  if (!holder) return;
+  const still = needed().agents.find((a) => a.name === name);
+  if (still) throw new Stop(`an agent named ${name} is still live in pane ${still.pane_id}, so the new ${role} session was not opened. ${byHand(still)}`);
+}
+
+// Opens a session for a role, in a pane titled for it. `mode` is the kind of access it gets.
+function startAgent(state, { host, mode, role, binding }) {
   const h = state.hosts[host];
   const access = accessArgs({ host, kind: h.kind, mode, opsRoot: state.opsRoot }); // refuses before any pane is touched
-  const stale = liveAgents().find((a) => a.name === name);
-  if (stale) {
-    if (mode !== "reviewer") throw new Stop(`an agent named ${name} is still live in pane ${stale.pane_id}; close it or pass --producer ${name}`);
-    log(`   closing the reviewer left open by an earlier run (pane ${stale.pane_id})`);
-    release({ pane: stale.pane_id, owned: true });
+  const name = state.names.for(role);
+  freeName(state, role, name);
+  const title = paneTitle({ role, kind: h.kind, model: binding?.model });
+  let opened;
+  try {
+    opened = agentPane(state, { host, kind: h.kind, name, title, env: Object.entries(h.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]) });
+  } catch (e) {
+    if (!(e instanceof HerdrError)) throw e;
+    throw new Stop(`could not open a pane for ${name}: ${e.message}. No session was started; run the same command again once herdr answers`);
   }
-  const pane = agentPane(state, host, Object.entries(h.env || {}).flatMap(([k, v]) => ["--env", `${k}=${v}`]));
-  const agent = { name, pane, host, kind: h.kind, owned: true };
+  const { pane } = opened;
   const args = ["agent", "start", name, "--kind", h.kind, "--pane", pane, "--timeout", "60000", "--", ...h[mode], ...access, ...modelArgs(h.kind, binding)];
   let notReady = false;
+  let cause = "";
   for (let attempt = 1; ; attempt++) {
+    requireFree(opened, cause); // before every try, the first one included
     try {
       herdr(args);
       break;
@@ -271,14 +473,17 @@ function startAgent(state, host, mode, name, binding) {
         notReady = true; // e.g. a trust-folder or update prompt at startup
         break;
       }
+      cause = `: ${e.message}`;
       if (attempt < 5 && e.code !== "agent_name_taken") {
         sleep(500); // the new pane's shell may still be starting
         continue;
       }
-      release(agent);
-      throw new Stop(`could not start ${h.kind} as ${name}: ${e.message}`);
+      requireFree(opened, cause);
+      closePane(opened);
+      throw new Stop(`could not start ${h.kind} as ${name}${cause}`);
     }
   }
+  const agent = { name, pane, host, kind: h.kind, role, owned: true }; // the relay's from here on, and not before
   const model = binding ? `, ${binding.model}${binding.effort === "none" ? "" : ` ${binding.effort}`}` : "";
   log(`●  started ${host}${model} as ${name} (${mode}) in pane ${pane}`);
   agent.model = binding ? `${binding.model}/${binding.effort}` : null;
@@ -305,7 +510,7 @@ function awaitOpened(agent, { notReady, readsScreen }) {
     let session = null;
     let listed = true;
     try {
-      session = listedAgents().find((a) => a.name === agent.name || a.pane_id === agent.pane) || null;
+      session = snapshot().agents.find((a) => a.name === agent.name || a.pane_id === agent.pane) || null;
     } catch (e) {
       stopIfSignalled(e);
       if (asked) throw new Stop(`could not tell whether ${agent.name} is still opening in pane ${agent.pane}: ${e.message}. Nothing was sent; read that pane, then run the same command again.`, { notSent: true });
@@ -353,8 +558,13 @@ function readScreen(agent, lines = SCREEN_LINES) {
 // drawn over the input box, a status line naming a model other than the round's binding, or an
 // input box that already holds unsent text. `typed` tells the same reading apart on the two
 // sides of a prompt; see host-screen.mjs for what each reading means and why it is safe.
-function guardPane(agent, { id, model, typed }) {
-  const guard = screenGuard({ kind: agent.kind, screen: readScreen(agent), model });
+//
+// The screen is read by the session's name, so the session is confirmed after the reading and
+// before anything is made of it, also when no screen is read at all.
+function guardPane(agent, { id, model, typed, paneGuard }) {
+  const screen = paneGuard ? readScreen(agent) : null;
+  requireLive(agent, { id, typed });
+  const guard = paneGuard ? screenGuard({ kind: agent.kind, screen, model }) : null;
   if (!guard) return;
   // The refusal is announced as well as printed: what it waits for is a human in front of the
   // pane, and the relay pane is often not the one being watched.
@@ -372,6 +582,7 @@ function guardPane(agent, { id, model, typed }) {
 // first, and the run stops rather than pressing anything.
 function submitPendingPaste(agent, attempt, { id, model, paneGuard }) {
   const screen = readScreen(agent);
+  requireLive(agent, { id, typed: true });
   if (screen === null) return false;
   if (paneGuard) {
     const guard = screenGuard({ kind: agent.kind, screen, model });
@@ -381,7 +592,11 @@ function submitPendingPaste(agent, attempt, { id, model, paneGuard }) {
     }
   }
   if (!hasPendingPaste(screen)) return false;
-  herdr(["agent", "send-keys", agent.name, "enter"]);
+  try {
+    herdr(["agent", "send-keys", agent.name, "enter"]);
+  } catch (e) {
+    lostTrack(agent, e, { id, typed: true });
+  }
   log(`…  ${agent.name} still held the prompt unsent in its input box; pressed Enter (${attempt} of ${MAX_PASTE_SUBMITS})`);
   return true;
 }
@@ -411,7 +626,7 @@ function waitStarted(agent, round) {
         return true;
       } catch (e) {
         if (e.code === "timeout") return false;
-        throw e;
+        lostTrack(agent, e, { id: round.id, typed: true });
       }
     },
     submit: (attempt) => submitPendingPaste(agent, attempt, round),
@@ -421,7 +636,9 @@ function waitStarted(agent, round) {
 // The stop for a prompt that was sent and never worked on. The pane is read once more, because
 // a question open there explains it, and says more than any guess about the prompt.
 function neverStarted(agent, text, { id, paneGuard }) {
-  const guard = paneGuard ? screenGuard({ kind: agent.kind, screen: readScreen(agent) }) : null;
+  const screen = paneGuard ? readScreen(agent) : null;
+  requireLive(agent, { id, typed: true });
+  const guard = paneGuard ? screenGuard({ kind: agent.kind, screen }) : null;
   if (guard?.reason === "dialog") {
     notify("spartan-relay", guardNotice({ guard, agent }));
     return new Stop(guardStop({ guard, agent, id, typed: true }));
@@ -435,26 +652,37 @@ function unfinished(agent, timeoutMs) {
 
 // Waits for a working agent to finish or block. Running out of time is a stop that names the
 // pane, as it is for the prompt itself, not a herdr failure.
-function waitFinished(agent, ms, timeoutMs) {
+function waitFinished(agent, ms, timeoutMs, round) {
   try {
     return herdr(["agent", "wait", agent.name, "--timeout", String(ms)]);
   } catch (e) {
     stopIfSignalled(e);
     if (e.code === "timeout") throw unfinished(agent, timeoutMs);
-    throw e;
+    lostTrack(agent, e, round);
   }
 }
 
-function settle(agent, timeoutMs, status) {
+const IDLE = { result: { agent: { agent_status: "idle" } } };
+
+// `answer` is what the call before said, when it said a state; otherwise herdr is asked.
+function settle(agent, timeoutMs, answer, round) {
+  const stateOf = (res) => {
+    try {
+      return res?.result?.agent?.agent_status ?? agentStatus(agent.name);
+    } catch (e) {
+      return lostTrack(agent, e, round);
+    }
+  };
+  let status = stateOf(answer);
   const deadline = Date.now() + timeoutMs;
   while (status === "done" || status === "idle") {
     sleep(SETTLE_MS);
-    const now = agentStatus(agent.name);
+    const now = stateOf();
     if (now !== "working") return now;
     log(`…  ${agent.name} is working again; waiting`);
     const left = deadline - Date.now();
     if (left <= 0) throw unfinished(agent, timeoutMs);
-    status = waitFinished(agent, left, timeoutMs)?.result?.agent?.agent_status ?? agentStatus(agent.name);
+    status = stateOf(waitFinished(agent, left, timeoutMs, round));
   }
   return status;
 }
@@ -465,7 +693,8 @@ function settle(agent, timeoutMs, status) {
 // model the round is bound to (null when it has no binding), and whether the screen guard is
 // on. The pane is read before the prompt is typed, before any Enter the host dropped is
 // pressed, and once the round is back — the last one because a round that was typed into a
-// dialog can come back looking finished, having run on another model or not at all.
+// dialog can come back looking finished, having run on another model or not at all. At each of
+// those points the session is confirmed as well, whether or not the screen guard is on.
 //
 // `settleAfterHuman` is for a caller that records the round until the agent is done: once a
 // human has answered, the finish has to hold for the settling time there too, however often the
@@ -474,15 +703,16 @@ function settle(agent, timeoutMs, status) {
 // A Stop thrown here is marked `notSent` only where the prompt certainly never left.
 function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, paneGuard = true, settleAfterHuman = false } = {}) {
   const round = { id, model, paneGuard };
+  const sent = { id, typed: true };
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (paneGuard) guardPane(agent, { id, model, typed: false });
+    guardPane(agent, { ...round, typed: false });
     let res;
     try {
       res = herdr(["agent", "prompt", agent.name, text, "--wait", "--timeout", String(timeoutMs)]);
     } catch (e) {
       stopIfSignalled(e); // never rewritten as a prompt that failed on its own
       if (e.code === "agent_blocked" && attempt === 0) {
-        waitForHuman(agent); // nothing was sent; send again once it is free
+        waitForHuman(agent, { id, typed: false }); // nothing was sent; send again once it is free
         continue;
       }
       if (e.code === "timeout") throw unfinished(agent, timeoutMs);
@@ -490,19 +720,22 @@ function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, pan
         // The prompt was delivered, so never send it again. Wait for the agent to start, and
         // press Enter whenever the prompt is still sitting unsent in the input box.
         if (!waitStarted(agent, round)) throw neverStarted(agent, text, round);
-        res = waitFinished(agent, timeoutMs, timeoutMs);
+        res = waitFinished(agent, timeoutMs, timeoutMs, sent);
       } else {
         throw new Stop(`prompting ${agent.name} failed: ${e.message}`, { notSent: e.code === "agent_blocked" });
       }
     }
-    let status = settle(agent, timeoutMs, res?.result?.agent?.agent_status ?? agentStatus(agent.name));
+    let status = settle(agent, timeoutMs, res, sent);
     while (settleAfterHuman && status === "blocked") {
-      waitForHuman(agent);
-      status = settle(agent, timeoutMs, "idle"); // the wait ended on an idle reading; it still has to hold
+      waitForHuman(agent, sent);
+      status = settle(agent, timeoutMs, IDLE, sent); // the wait ended on an idle reading; it still has to hold
     }
-    if (status === "blocked") waitForHuman(agent);
-    else if (status !== "done" && status !== "idle") throw new Stop(`${agent.name} ended in state "${status}"; pane ${agent.pane} is left open`);
-    if (paneGuard) guardPane(agent, { id, model, typed: true });
+    if (status === "blocked") waitForHuman(agent, sent);
+    else if (status !== "done" && status !== "idle") {
+      requireLive(agent, sent);
+      throw new Stop(`${agent.name} ended in state "${status}"; pane ${agent.pane} is left open`);
+    }
+    guardPane(agent, { ...round, typed: true });
     return;
   }
 }
@@ -514,97 +747,127 @@ function runPrompt(agent, text, timeoutMs, { id = "the round", model = null, pan
 // has the whole response whenever the first one raced the host's redraw.
 const READ_RETRY_MS = 2_000;
 
-function readOutput(agent) {
-  const read = () => herdr(["agent", "read", agent.name, "--source", "recent-unwrapped", "--lines", "4000"], { raw: true });
-  const first = read();
-  if (capturedTheResponse(first)) return first;
-  log(`…  ${agent.name}'s output came back without the round's response; reading its pane again`);
-  sleep(READ_RETRY_MS);
-  const second = read();
-  return captureBodyLines(second) > captureBodyLines(first) ? second : first;
+// The session is confirmed after the last read, because its name can move while it is being read:
+// only then is what came back the round's own.
+function readOutput(agent, { id }) {
+  const read = () => {
+    try {
+      return herdr(["agent", "read", agent.name, "--source", "recent-unwrapped", "--lines", "4000"], { raw: true });
+    } catch (e) {
+      return lostTrack(agent, e, { id, typed: true });
+    }
+  };
+  let output = read();
+  if (!capturedTheResponse(output)) {
+    log(`…  ${agent.name}'s output came back without the round's response; reading its pane again`);
+    sleep(READ_RETRY_MS);
+    const second = read();
+    if (captureBodyLines(second) > captureBodyLines(output)) output = second;
+  }
+  requireLive(agent, { id, typed: true });
+  return output;
 }
 
-// The names a run looks for when no --producer is given, in order: the relay's own producer
-// from an earlier run, then a session adopted earlier, then each of those under the name the
-// relay built before it carried a repository hash. The current names come first, so a session
-// this version opened always wins; the legacy names are tried at all so a planner session
-// started before the upgrade is still adopted instead of being silently replaced by a second
-// producer. `owned` marks a session the relay started itself and may therefore close.
+// The live session a role's round continues in when --producer names none, found by name only:
+// the role's own name first, then the names earlier versions gave, `producer` before `owner`,
+// and last those two without the repository hash. It passes over protected panes and the
+// sessions this run has set aside.
 //
-// A legacy name is accepted only from a session working in this repository. `herdr agent list`
-// is machine-wide, and a name without the hash carries no repository — that absence is the
+// A name without the hash is accepted only from a session working in this repository. `herdr
+// agent list` is machine-wide, and such a name carries no repository — that absence is the
 // defect the hash exists to fix — so an unscoped fallback would match another checkout's
-// pre-upgrade session and send this run's persistence prompts into it, writing this task's
-// review results into that repository's task file. A silent write into the wrong repository is
-// worse than the refusal it replaces, so the session's own cwd has to be inside the repository
-// the run resolved, and a session that reports no cwd is not adopted under a legacy name. The
-// current names need no such check: the hash in them already carries that identity.
-export function chooseProducer(list, { names, repo }) {
-  for (const name of [names.for("producer"), names.for("owner")]) {
-    const agent = list.find((x) => x.name === name);
-    if (agent) return { agent, name, owned: isOwnProducer(name, names) };
-  }
-  for (const name of [names.legacy("producer"), names.legacy("owner")]) {
-    const agent = list.find((x) => x.name === name && inRepo(repo, x.cwd));
-    if (agent) return { agent, name, owned: isOwnProducer(name, names) };
+// session and send this run's prompts into it, writing this task's review results into that
+// repository's task file. A silent write into the wrong repository is worse than the refusal it
+// replaces, so the session's own cwd has to be inside the repository the run resolved, and a
+// session that reports no cwd is not adopted under such a name. The other names need no such
+// check: the hash in them already carries that identity.
+//
+// `word` is the earlier version's word in the name, or null for a current name.
+export function chooseProducer(list, { names, repo, role, aside = [], isProtected = () => false }) {
+  const from = (name, word, scoped = () => true) => () => {
+    const agent = list.find((a) => a.name === name && scoped(a) && !aside.some((s) => isSession(s)(a)) && !isProtected(a.pane_id));
+    return agent ? { agent, name, word } : null;
+  };
+  const here = (a) => inRepo(repo, a.cwd);
+  const ways = [
+    from(names.for(role), null),
+    from(names.old("producer"), "producer"),
+    from(names.old("owner"), "owner"),
+    from(names.legacy("producer"), "producer", here),
+    from(names.legacy("owner"), "owner", here),
+  ];
+  for (const way of ways) {
+    const found = way();
+    if (found) return found;
   }
   return null;
 }
 
-// A producer name the relay builds for itself, under either spelling.
-function isOwnProducer(name, names) {
-  return name === names.for("producer") || name === names.legacy("producer");
-}
-
-// Finds the live producer session to continue with, in this order: --producer, the names
-// `chooseProducer` knows, and, only when a review result needs a home, the single other
-// agent in this workspace.
+// Finds the live session a planner's or implementer's round continues in: the one `target`, the
+// value of --producer, names, or the one `chooseProducer` finds. Null means there is none.
+//
+// Only the relay's own session is ever closed. A name does not say whose a session is: the
+// human starts one under the name `agent-name` prints, and a pane keeps its marks after the
+// relay's agent has left it. So the relay's own is one this run started, or one that already
+// had an earlier version's `producer` name when the run began (`atStart`).
+//
+// The role is the one the round needs for --producer, and the name's own for a current name. An
+// earlier version's name does not say it: a review takes any such session as its author, and a
+// writable round goes by the role the task file says is current.
 //
 // When the task is kept outside the checkout, a session found by any of these ways has to work
 // in the checkout and be able to reach the task, and that is checked before it is renamed.
-function findProducer(state, target, { required }) {
-  const list = liveAgents();
-  const names = state.names;
-  let a;
-  let name = null;
+function findProducer(state, { role, action, target = null, atStart = false }) {
+  const seen = needed();
+  let found;
   if (target) {
-    a = list.find((x) => x.name === target || x.pane_id === target);
-    if (!a) throw new Stop(`--producer ${target} is not a live agent`);
-    name = a.name;
+    const agent = seen.agents.find((a) => a.name === target || a.pane_id === target);
+    if (!agent) throw new Stop(`--producer ${target} is not a live agent`);
+    if (state.names.isAux(agent.name)) throw new Stop(`--producer ${target} names ${agent.name}, which did a round of another role and is never the ${role}. Name another session, or run the same command again without --producer`);
+    found = { agent, name: agent.name, word: null };
   } else {
-    const chosen = chooseProducer(list, { names, repo: state.repo });
-    if (chosen) {
-      a = chosen.agent;
-      name = chosen.name;
-    }
+    found = chooseProducer(seen.agents, { names: state.names, repo: state.repo, role, aside: state.aside, isProtected: (id) => isProtected(seen, id) });
+    if (!found) return null;
   }
-  if (!a && required) {
-    const ws = process.env.HERDR_WORKSPACE_ID;
-    const others = list.filter((x) => x.workspace_id === ws && x.pane_id !== process.env.HERDR_PANE_ID && !/-(reviewer|arbiter)$/.test(x.name || ""));
-    if (others.length !== 1) {
-      const seen = list.map((x) => `${x.name || "(unnamed)"} ${x.pane_id} ${x.agent}`).join("; ") || "none";
-      throw new Stop(`the outstanding handoff is a review, so its result must go back to a live producer session; pass --producer <name|pane> (agents: ${seen})`);
-    }
-    a = others[0];
-  }
-  if (!a) return null;
+  const { agent: a, word } = found;
+  let { name } = found;
   const host = hostForKind(state.hosts, a.agent);
-  if (!host) throw new Stop(`producer ${a.pane_id} runs "${a.agent}", which is not in the host table`);
+  if (!host) throw new Stop(`the session ${nameOf(a)} in pane ${a.pane_id} runs "${a.agent}", which is not in the host table`);
   if (state.opsRoot) {
     accessArgs({ host, kind: a.agent, mode: "producer", opsRoot: state.opsRoot });
     const mismatch = sessionMismatch(a, state.repo);
-    if (mismatch) throw new Stop(`the producer session ${a.name || "(unnamed)"} in pane ${a.pane_id} ${mismatch}, and this run needs one whose working directory belongs to the checkout ${state.repo} itself. Start the producer there, or name another one with --producer <name|pane>`);
+    if (mismatch) throw new Stop(`the producer session ${a.name || "(unnamed)"} in pane ${a.pane_id} ${mismatch}, and this run needs one whose working directory belongs to the checkout ${state.repo} itself. Start the ${role} there, or name another one with --producer <name|pane>`);
   }
   if (!name) {
-    name = names.for("owner");
-    herdr(["agent", "rename", a.pane_id, name]);
+    name = state.names.for(role);
+    nameSession(a, name);
   }
-  const owned = isOwnProducer(name, names);
-  log(`●  continuing with ${owned ? "the relay's" : "your"} ${host} session ${name} (pane ${a.pane_id}) as the producer${owned ? "" : "; it keeps the model you started it with and will not be closed"}`);
+  const owned = atStart && word === "producer";
+  const yours = Boolean(target) || word === "owner";
+  const current = state.task.meta.current_role;
+  const session = { name, pane: a.pane_id, host, kind: a.agent, modelId: null, owned, given: Boolean(target), found: !owned && !yours };
   // `modelId` is null for a session the relay did not start: the model it runs on is the one
   // whoever started it chose, so its status line has nothing to disagree with. Its dialogs are
   // still read.
-  return { name, pane: a.pane_id, host, kind: a.agent, modelId: null, owned, role: state.task.meta.current_role };
+  session.role = word && !action.readOnly && current !== action.role ? current : role;
+  log(`●  continuing with ${whose(session)} ${host} session ${name} (pane ${a.pane_id}) as the ${session.role}${owned ? "" : "; it keeps the model it was started with and will not be closed"}`);
+  return session;
+}
+
+// Names the unnamed session --producer gave, unless another one took its pane or has the name.
+function nameSession(a, name) {
+  const refuse = (why) => new Stop(`the session --producer names in pane ${a.pane_id} has no name and needs ${name}, but ${why}. Nothing was opened or renamed`);
+  const { state, holder, seen, why } = confirm({ name: null, pane: a.pane_id });
+  if (state === "unknown") throw refuse(`herdr could not say what is in that pane (${why}); run the same command again`);
+  if (state === "gone" || holder.agent !== a.agent) throw refuse(`that pane now holds ${holder ? nameOf(holder) : "no agent"}`);
+  const taken = seen.agents.find((x) => x.name === name);
+  if (taken) throw refuse(`the session in pane ${taken.pane_id} has that name. Close one of the two, or pass --producer ${taken.pane_id}`);
+  try {
+    herdr(["agent", "rename", a.pane_id, name]);
+  } catch (e) {
+    stopIfSignalled(e);
+    throw refuse(`herdr refused it: ${e.message}`);
+  }
 }
 
 function requireEnvironment() {
@@ -652,6 +915,7 @@ export const herdrAdapter = {
   namePrefix: NAME_PREFIX,
   requireEnvironment,
   describeLaunch,
+  confirm,
   findProducer,
   agentState,
   startAgent,

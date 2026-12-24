@@ -73,7 +73,7 @@ test("every line that is not one whole number stops, with or without the option,
 test("ops-root and agent-name answer the same with a line that is not valid", () => {
   execFileSync("git", ["-C", DIR, "init"], { stdio: "ignore" });
   fs.mkdirSync(path.join(DIR, "spartan", "tasks"), { recursive: true });
-  const answers = () => [["ops-root"], ["agent-name", "0042", "owner"]].map((args) => {
+  const answers = () => [["ops-root"], ["agent-name", "0042", "planner"]].map((args) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [BIN, ...args], { cwd: DIR, encoding: "utf8" });
     return [status, stdout, stderr];
   });

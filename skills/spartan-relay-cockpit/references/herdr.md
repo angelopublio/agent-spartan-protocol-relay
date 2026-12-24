@@ -8,23 +8,42 @@ Every herdr `--timeout` is in milliseconds.
 
 One workspace per repository, with two panes the human keeps:
 
-- `cockpit`: this session.
+- `cockpit`: this session. The relay leaves the pane of that title alone, so check it, and give it that title whenever it is not `cockpit`, also when it has another one:
+
+  ```sh
+  herdr pane list | jq -r --arg p "$HERDR_PANE_ID" '.result.panes[] | select(.pane_id == $p) | .label'
+  herdr pane rename "$HERDR_PANE_ID" cockpit
+  ```
+
+  Then name this session, so that `herdr agent list` shows `cockpit` and not only the host. Agent names are unique on the machine, so when another live session has that one, the repository's folder name goes with it, cut to the 32 characters herdr accepts:
+
+  ```sh
+  N=cockpit
+  if herdr agent list | jq -e --arg p "$HERDR_PANE_ID" '.result.agents[] | select(.name == "cockpit" and .pane_id != $p)' >/dev/null; then
+    N=$(basename "$(git rev-parse --show-toplevel)" | tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9\n' '-' | sed 's/^/cockpit-/' | cut -c1-32)
+  fi
+  herdr agent rename "$HERDR_PANE_ID" "$N"
+  ```
+
+  It replaces whatever name the session had, and goes when the session ends. If herdr answers `agent_name_taken`, another cockpit has that name too: keep the name you have. The relay looks for neither name.
+
 - `relay`: a plain shell where `spartan-relay` runs. The human also runs credential commands there.
 
-`spartan-relay workspace`, run from the repository, focuses this workspace or recreates it with both panes; nothing about the workspace is stored in the repository. The relay opens agent panes in the same tab, at least 60 columns wide, and never splits panes labelled `cockpit` or `relay` while another pane fits. It labels each one `sp-<host>` and reuses a pane of that label whose agent has gone and whose shell is back at its prompt, so rounds do not add panes. Leave those panes alone: closing one only makes the next round split a new one.
+`spartan-relay workspace`, run from the repository, focuses this workspace or recreates it with both panes; nothing about the workspace is stored in the repository. The relay opens agent panes in the same tab, at least 60 columns wide, and never splits panes titled `cockpit` or `relay` while another pane fits. It titles each one with the role, the host and the model, such as `reviewer implementation (claude sonnet)`, and marks it with two pane tokens, `spartan-relay-host` and `spartan-relay-title`, which `herdr pane list` shows. It uses a pane again when the host is the same, the title is still the one in the mark, the agent has gone and the shell is back at its prompt, so rounds do not add panes. Leave those panes alone: closing one only makes the next round split a new one, and a new title takes it out of use.
 
 ## Starting the planner
 
-The workspace keeps one `planner` pane across every task. Reuse it; split a new pane only when the workspace has none.
+The workspace keeps one planner pane of yours across every task. Reuse it; split a new pane only when the workspace has none. Its title has the form the relay uses, the role and then the host and a short model name, such as `planner (claude opus)`; give it the title of the session you are about to start, also when you reuse it. A pane with a `spartan-relay-host` token is the relay's, whatever its title says: never take it for yours. The relay takes no pane without its tokens.
 
 ```sh
 P=$(herdr pane list | jq -r --arg w "$HERDR_WORKSPACE_ID" \
-  '.result.panes[] | select(.workspace_id == $w and .label == "planner") | .pane_id' | head -1)
+  '.result.panes[] | select(.workspace_id == $w and ((.label // "") | . == "planner" or startswith("planner ("))
+    and (.tokens["spartan-relay-host"]? // "") == "") | .pane_id' | head -1)
 if [ -z "$P" ]; then
   P=$(herdr pane split <relay-pane> --direction right --ratio 0.6 --cwd <repo> --no-focus | jq -r .result.pane.pane_id)
-  herdr pane rename "$P" planner
 fi
-A=$(cd <repo> && spartan-relay agent-name NNNN owner)
+herdr pane rename "$P" "planner (claude opus)"   # the host and the model you start below
+A=$(cd <repo> && spartan-relay agent-name NNNN planner)
 herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --model <model> --effort <effort>
 herdr agent read "$A" --source recent --lines 40; sleep 10; herdr agent read "$A" --source recent --lines 40
 ```
@@ -48,9 +67,9 @@ Paths under \`spartan/\` and \`.spartan-relay/\` are relative to the operational
 
 The relay refuses to adopt a session that works in another checkout, and it cannot see whether a session has the flag: one without it stops at its own permission prompt when it first touches the task.
 
-Take the name from `spartan-relay agent-name NNNN owner`, run in the repository, and never build it yourself. It prints one line, such as `sp-9kq2-0008-owner`: the prefix, a short hash of the repository, the task number, and the role. The relay adopts a session of exactly that name as the task's producer. The hash is in the name because herdr's agent-name registry is global to the machine while Spartan task numbers restart at 0001 in every repository, so two checkouts at the same task number would otherwise compete for one set of names. The command resolves the repository the way a run does, so its answer is the name the run looks for; a name assembled by hand is not.
+Take the name from `spartan-relay agent-name NNNN planner`, run in the repository, and never build it yourself. It prints one line, such as `sp-9kq2-0008-planner`: the prefix, a short hash of the repository, the task number, and the role. The relay adopts a session of exactly that name as the task's planner, and one that `spartan-relay agent-name NNNN implementer` prints as its implementer. It adopts no session without such a name, unless `--producer` names it. The hash is in the name because herdr's agent-name registry is global to the machine while Spartan task numbers restart at 0001 in every repository, so two checkouts at the same task number would otherwise compete for one set of names. The command resolves the repository the way a run does, so its answer is the name the run looks for; a name assembled by hand is not.
 
-A session still carrying the older `sp-NNNN-owner` name is adopted as well, but only when its pane is working inside the repository. That name says nothing about which repository it belongs to and `herdr agent list` covers the whole machine, so before adopting under it the relay checks the session's own working directory; a session that reports none is not adopted under it. Starting the planner with the name the command prints avoids the question.
+A session that still has a name from an earlier version, `sp-<repository>-NNNN-owner` or `sp-NNNN-owner`, is adopted as well. The second form says nothing about which repository it belongs to and `herdr agent list` covers the whole machine, so before adopting under it the relay checks that the session's own working directory is inside the repository; a session that reports none is not adopted under it. Starting the planner with the name the command prints avoids the question. `agent-name` refuses the old words `owner`, `producer`, `reviewer` and `arbiter`, and says which roles replace them.
 
 `herdr agent start` refuses a pane that is not at its interactive shell prompt, so a reused pane needs the previous task's agent ended first:
 
@@ -61,7 +80,7 @@ herdr pane send-keys <planner-pane> Enter
 
 `send-keys` takes key names only and rejects literal text with `unsupported key /exit`, so the slash command goes through `send-text` and only the Enter through `send-keys`.
 
-Clearing the previous agent's context is not enough. The relay adopts a producer by session name, so the pane must carry a session named for the new task, not an emptied session named for the old one. A reused pane still satisfies the fresh-execution-context rule: the session is new, only the pane is not.
+Clearing the previous agent's context is not enough. The relay adopts a planner by session name, so the pane must carry a session named for the new task, not an emptied session named for the old one. A reused pane still satisfies the fresh-execution-context rule: the session is new, only the pane is not.
 
 ## Running and watching the relay
 
@@ -98,6 +117,6 @@ Cursor shows a `1 task` line while it waits on a background shell, which pushes 
 
 ## Closing a task
 
-The relay closes each reviewer when its round is captured, and the producer's pane when the task completes; it leaves the producer open on any other end, and never closes a session you started. So a completed task usually leaves nothing to tidy: check with `herdr pane list` and close what a stopped run left behind (`herdr pane close <pane>`), keeping `cockpit`, `relay`, and the `planner` pane the next task reuses.
+The relay closes each reviewer when its round is captured, the session of a writable round of another role, such as a verifier's, when that round has advanced the task, and the planner or implementer it opened when that role ends or the task completes. It leaves its own open on any other end, and never closes a session you started. A rerun cannot tell a planner or implementer that an earlier run opened from one of yours: it goes on in that session and leaves it open, also when the task completes. So after a task that a stop interrupted, check with `herdr pane list` and `herdr agent list`, and close what is left (`herdr pane close <pane>`), keeping `cockpit`, `relay`, and your own planner pane, which the next task reuses.
 
 When the host denies `herdr pane close`, report it and reuse panes rather than letting one accumulate per task. An allow rule for that command belongs in the cockpit's own permission settings, not in a repository's task.

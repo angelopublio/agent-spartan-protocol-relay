@@ -8,7 +8,7 @@ import { accessArgs, loadHosts, resolveHost, withToken, CONFIG_NAME } from "./ho
 import { readBindings, bindingFor, modelArgs } from "./bindings.mjs";
 import { readTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse } from "./task.mjs";
 import { readHistory, reviewCycle, recordedCapture, countsFor, captureName, lostCaptureName, blockedCaptureName, numberedName, idValue } from "./history.mjs";
-import { agentNames, taskNumber } from "./names.mjs";
+import { agentNames, authorRole, isAuthor, sessionRole, taskNumber, whose } from "./names.mjs";
 import { insideCode, resolveRoots } from "./roots.mjs";
 import { describeLimit, reviewLimit } from "./tasks-section.mjs";
 import { busyAgentStop, clearByHand, createLock, describeLock, lockPath, readLock, refuseLiveLock, takeOverLock } from "./lock.mjs";
@@ -154,18 +154,24 @@ export function afterReview({ verdict, arbiter, reviewKind, cycle, maxCycles, ar
 
 // What happens to the producer's pane when a run ends. A completed task leaves nothing to
 // read, so the relay closes the pane it opened for it; any other end keeps the pane open for
-// the human, and a session the human started is never closed.
+// the human, and a session the relay did not start is never closed.
 export function releasePolicy({ completed, producer }) {
   if (!producer) return { close: false, reason: null };
-  if (!producer.owned) return { close: false, reason: `your ${producer.host} session ${producer.name} stays open in pane ${producer.pane}` };
-  if (!completed) return { close: false, reason: `producer ${producer.name} stays open in pane ${producer.pane}` };
-  return { close: true, reason: `the task is complete, so producer ${producer.name}'s pane ${producer.pane} is closed` };
+  if (!producer.owned) return { close: false, reason: `${whose(producer)} ${producer.host} session ${producer.name} stays open in pane ${producer.pane}` };
+  if (!completed) return { close: false, reason: `${producer.role || "producer"} ${producer.name} stays open in pane ${producer.pane}` };
+  return { close: true, reason: `the task is complete, so ${producer.role || "producer"} ${producer.name}'s pane ${producer.pane} is closed` };
 }
 
 // The line that tells an agent where the task is when it is not in the agent's own checkout.
 // Task files and prompts keep the same relative paths in both cases.
 export function opsRootLine(ops) {
   return `Paths under \`spartan/\` and \`.spartan-relay/\` are relative to the operational root: \`${ops}\`.`;
+}
+
+// Ends a stop's message with what the next run meets.
+function addNotes(stop, left) {
+  const notes = rerunNotes(left);
+  if (notes) stop.message += `${/[.!?]$/.test(stop.message) ? "" : "."}${notes}`;
 }
 
 // Why a read-only round must not start when its handoff already has a verdict on disk.
@@ -243,7 +249,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
   if (!taskNo) throw new Stop("task file name must start with its four-digit number");
   // Agent names carry a digest of this repository as well as the task number; see names.mjs.
   const names = agentNames(adapter.namePrefix, repo, taskNo);
-  const state = { hosts, repo, opsRoot: external ? ops : null, rel, taskNo, names, task: readTask(taskPath), producer: null, bindings: readBindings(repo), paneGuard: opts.paneGuard !== false };
+  const state = { hosts, repo, opsRoot: external ? ops : null, rel, taskNo, names, task: readTask(taskPath), producer: null, aside: [], bindings: readBindings(repo), paneGuard: opts.paneGuard !== false };
   // Where this task's captures live. They carry the review budget and the arbitration record,
   // so both are read from disk per round rather than held in this process.
   const taskCaptures = path.join(CAPTURES, taskNo);
@@ -312,8 +318,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
     } catch (e) {
       if (e instanceof Stop) {
         if (e.notSent) lock?.setRound(null);
-        const notes = rerunNotes({ capture: kept, lock: lock?.round ? lock.file : null });
-        if (notes) e.message += `${/[.!?]$/.test(e.message) ? "" : "."}${notes}`;
+        addNotes(e, { capture: kept, lock: lock?.round ? lock.file : null });
         lockNoted = true;
       }
       throw e;
@@ -342,12 +347,58 @@ export function run(opts, adapter, onDispatch = () => {}) {
     }
     if (action.readOnly) logPhase(action, phaseState(action));
     log(`next: ${action.id} ${action.role} (${action.readOnly ? "read-only" : "writable"}) on ${host}${binding ? ` via AGENTS.md ${binding.binding}` : " via the handoff"}`);
-    log(`launch: ${adapter.describeLaunch(names.for(action.role === "arbiter" ? "arbiter" : mode), h.kind, [...h[mode], ...access, ...modelArgs(h.kind, binding)])}`);
+    log(`launch: ${adapter.describeLaunch(names.for(sessionRole(action)), h.kind, [...h[mode], ...access, ...modelArgs(h.kind, binding)])}`);
     if (Object.keys(h.env || {}).length) log(`pane env: ${Object.keys(h.env).join(", ")}`);
     if (opts.paneGuard === false) log("pane guard: off; the relay will type into a pane whatever its screen shows");
     log(`prompt:\n${promptText(host, action.prompt)}`);
     return;
   }
+
+  // The planner or implementer a round needs, in `state.producer`: the one in use when it fits,
+  // else a live one, else a new one. A writable round needs its own role, host and model. A
+  // review needs the author of the work under review, whatever that session runs on, to record
+  // the verdict. One that does not fit is set aside for the rest of the run: closed when it is
+  // the relay's own, and otherwise left open.
+  let target = opts.producer; // counts once, for the first planner or implementer the run needs
+  let atStart = true; // whether an earlier version's session can still be one the relay left
+  const seat = (action, { host, binding }) => {
+    const role = action.readOnly ? authorRole(action.reviewKind) : sessionRole(action);
+    const wanted = binding ? `${binding.model}/${binding.effort}` : null;
+    const setAsideUnlessFit = () => {
+      const p = state.producer;
+      if (!p || (p.role === role && (action.readOnly || (p.host === host && !(p.model && wanted && p.model !== wanted))))) return;
+      state.producer = null;
+      state.aside.push(p);
+      if (p.owned) adapter.release(p);
+      else log(`   ${whose(p)} ${p.host} session ${p.name} is not the ${role} ${action.id} needs; it stays open in pane ${p.pane}`);
+    };
+    setAsideUnlessFit();
+    if (state.producer) return;
+    state.producer = adapter.findProducer(state, { role, action, target, atStart });
+    target = null;
+    atStart = false;
+    setAsideUnlessFit();
+    if (state.producer) return;
+    let row = binding;
+    if (action.readOnly) {
+      row = state.bindings?.[role];
+      if (!row) throw new Stop(`no live ${role} session can record the result of ${action.id}, and AGENTS.md has no ${role} row that says which host, model and effort to open one with. Add the row, or name a live session with --producer <name|pane>`);
+      log(`   no live ${role} session can record the result of ${action.id}, so the relay opens one`);
+    }
+    state.producer = adapter.startAgent(state, { host: action.readOnly ? resolveHost(hosts, row.host) : host, mode: "producer", role, binding: row });
+  };
+  // The same, confirmed right before something goes to that session. One that has gone since is
+  // replaced once.
+  const seatLive = (action, routed) => {
+    seat(action, routed);
+    const p = state.producer;
+    const { state: seen, why } = adapter.confirm(p);
+    if (seen === "live") return;
+    if (seen === "unknown") throw new Stop(`the multiplexer could not say whether ${p.name} is still in pane ${p.pane} (${why}). Nothing was sent to it; run the same command again`);
+    log(`!  ${p.name} is no longer in pane ${p.pane}; looking for another ${p.role}`);
+    state.producer = null;
+    seat(action, routed);
+  };
 
   // Every round of the run, until something ends it.
   const relayRounds = () => {
@@ -360,24 +411,19 @@ export function run(opts, adapter, onDispatch = () => {}) {
         accessArgs({ host, kind: hosts[host].kind, mode: action.readOnly ? "reviewer" : "producer", opsRoot: state.opsRoot }); // refuses before any session is closed or opened
 
         if (!action.readOnly) {
-          // Writable producer round: reuse the live producer only for the same host, role and model.
-          const wanted = binding ? `${binding.model}/${binding.effort}` : null;
-          const p = state.producer;
-          if (p && (p.host !== host || p.role !== action.role || (p.model && wanted && p.model !== wanted))) {
-            adapter.release(p);
-            if (!p.owned) log(`   your ${p.host} session ${p.name} is not the ${action.role} ${action.id} needs; it stays open in pane ${p.pane}`);
-            state.producer = null;
-          }
-          if (!state.producer) {
-            state.producer = adapter.startAgent(state, host, "producer", names.for("producer"), binding);
-            state.producer.role = action.role;
-          }
+          // Any role but the two authors gets a session of its own for this one round, so that work
+          // is not checked by the session that did it. The author's stays as it is.
+          const author = isAuthor(action.role);
+          if (author) seatLive(action, { host, binding });
+          const session = author ? state.producer : adapter.startAgent(state, { host, mode: "producer", role: action.role, binding });
+          atStart = false;
           log(`→  ${action.id} ${action.role} on ${host}`);
-          dispatch(state.producer, { id: action.id, doing: `the ${action.role} round`, role: action.role }, promptText(host, action.prompt), opts.producerTimeoutMs, binding?.model || null);
+          dispatch(session, { id: action.id, doing: `the ${action.role} round`, role: action.role }, promptText(host, action.prompt), opts.producerTimeoutMs, binding?.model || null);
           const after = readTask(taskPath).meta;
           if (after.next_handoff_id === action.id && after.status === "active") {
-            throw new Stop(`${action.role} finished but ${action.id} is still the outstanding handoff; read its pane ${state.producer.pane}`);
+            throw new Stop(`${action.role} finished but ${action.id} is still the outstanding handoff; read its pane ${session.pane}`);
           }
+          if (!author) adapter.release(session);
           continue;
         }
 
@@ -389,9 +435,9 @@ export function run(opts, adapter, onDispatch = () => {}) {
         if (arbiter && !binding) throw new Stop(`next role is arbiter but AGENTS.md binds no arbiter.${action.reviewKind}`);
         const phase = phaseState(action);
         logPhase(action, phase);
-        if (!state.producer) state.producer = adapter.findProducer(state, opts.producer, { required: true });
+        seatLive(action, { host, binding }); // first, so that a host that cannot open costs no review
         if (state.producer.host === host) log(`!  ${host} ${arbiter ? "arbitrates" : "reviews"} work produced on ${host}: separate session, same vendor`);
-        const reviewer = adapter.startAgent(state, host, "reviewer", names.for(arbiter ? "arbiter" : "reviewer"), binding);
+        const reviewer = adapter.startAgent(state, { host, mode: "reviewer", role: sessionRole(action), binding });
         const watched = { repo, taskPath, captures: path.join(ops, taskCaptures) };
         const before = readOnlyState(watched);
         log(`→  ${action.id} ${action.role} (${arbiter ? `${action.reviewKind} arbitration` : `${action.reviewKind} review ${phase.cycle}/${maxCycles}`}) on ${host}`);
@@ -402,7 +448,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
           opts.reviewTimeoutMs,
           binding?.model || null,
         );
-        const output = adapter.readOutput(reviewer);
+        const output = adapter.readOutput(reviewer, { id: action.id });
         const changed = changedParts(before, readOnlyState(watched));
         if (lock) {
           // The agent has settled and what it left is known, so the round is over whatever it did.
@@ -457,6 +503,12 @@ export function run(opts, adapter, onDispatch = () => {}) {
           maxCycles,
           arbiterBound: Boolean(state.bindings?.[`arbiter.${action.reviewKind}`]),
         });
+        try {
+          seatLive(action, { host, binding });
+        } catch (e) {
+          if (e instanceof Stop) addNotes(e, { capture: unrecorded });
+          throw e;
+        }
         log(`→  persist ${action.id} (${authorization}) on ${state.producer.host}`);
         dispatch(
           state.producer,
@@ -474,8 +526,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
       throw e;
     } finally {
       const { close, reason } = releasePolicy({ completed, producer: state.producer });
-      if (close) adapter.release(state.producer);
-      if (reason) log(`   ${reason}`);
+      if (reason && (!close || adapter.release(state.producer))) log(`   ${reason}`);
     }
   };
 
@@ -491,7 +542,6 @@ export function run(opts, adapter, onDispatch = () => {}) {
   try {
     state.task = readTask(taskPath);
     refuseRecorded(nextAction(state.task)); // validate before touching any pane
-    state.producer = adapter.findProducer(state, opts.producer, { required: false });
     relayRounds();
   } catch (e) {
     lockNoted = lockNoted || Boolean(stopSignalOf(e)); // the stop line names the lock itself

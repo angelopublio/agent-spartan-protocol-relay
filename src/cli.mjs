@@ -19,8 +19,10 @@ Usage (inside a herdr pane, from the target repository):
                 [--review-timeout-min 30] [--no-pane-guard] [--dry-run]
   spartan-relay agent-name <task> <role>
                                 print the agent-session name for a task number and a
-                                role (owner, producer, reviewer or arbiter), as the
-                                run will look for it: sp-<repo-hash>-<task>-<role>
+                                role, as the run will look for it:
+                                sp-<repo-hash>-<task>-<role>. The roles are planner,
+                                reviewer-plan, arbiter-plan, implementer,
+                                reviewer-implementation and arbiter-implementation
   spartan-relay ops-root        print the operational root: the folder that holds this
                                 repository's spartan/tasks/ and review captures
   spartan-relay setup [--yes]   install what is missing, asking before each step
@@ -40,9 +42,10 @@ folder. The relay never answers it: it notifies you, waits, and goes on once you
 --no-pane-guard turns all of that reading off, for a pane it misreads.
 
 It reads the Next Handoff a Spartan round wrote into the task file, opens the bound host,
-sends the prompt, waits, and carries a read-only reviewer's result back to the producer
-that persists it. It never edits the task file, never decides a verdict, and stops at every
-ambiguity. Host, model and effort per role come from the ## Agent hosts table in AGENTS.md.
+sends the prompt, waits, and carries a read-only reviewer's result back to the planner or
+implementer that persists it. It never edits the task file, never decides a verdict, and
+stops at every ambiguity. Host, model and effort per role come from the ## Agent hosts table
+in AGENTS.md.
 
 Each phase may take as many reviews as the "Review cycles" line under ## Spartan tasks in
 AGENTS.md says, or 3 without that line. --max-cycles replaces that number for one run.

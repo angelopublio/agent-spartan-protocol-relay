@@ -210,7 +210,7 @@ test("a run, ops-root and agent-name stop when AGENTS.md and the setting do not 
     reset("Storage: external");
     const unset = stops(/"Storage: external", and spartan\.opsRoot is not set/);
     assert.ok(unset.includes(SET) && !unset.includes(code), unset);
-    assert.equal(cli(code, "agent-name", "0042", "owner").status, 2);
+    assert.equal(cli(code, "agent-name", "0042", "planner").status, 2);
     run(SET, ops);
     assert.equal(opsRootIn(code), ops);
 
@@ -315,7 +315,7 @@ test("with Storage: repository no message advises a folder that would disagree w
     assert.match(refused(null), /has no spartan\/tasks\/ yet/);
     assert.match(opsRootIn(code), /has no spartan\/tasks\/ yet/);
     // The planner is still named before the first task exists.
-    assert.equal(cli(code, "agent-name", "0042", "owner").status, 0);
+    assert.equal(cli(code, "agent-name", "0042", "planner").status, 0);
   });
 });
 
@@ -354,19 +354,19 @@ test("a task has to sit directly in the operational root's task folder", () => {
 test("agent-name answers for the checkout it runs in, and refuses a task a run would refuse", () => {
   withRepositories(({ dir, code, ops, set }) => {
     // The planner is named before any task folder exists.
-    assert.equal(cli(code, "agent-name", "0042", "owner").stdout, `${agentNames("sp", code, "0042").for("owner")}\n`);
+    assert.equal(cli(code, "agent-name", "0042", "planner").stdout, `${agentNames("sp", code, "0042").for("planner")}\n`);
 
     const task = taskIn(ops);
-    assert.equal(cli(code, "agent-name", task, "owner").status, 2);
+    assert.equal(cli(code, "agent-name", task, "planner").status, 2);
     set(ops);
     const worktree = path.join(dir, "worktree");
     git(code, "worktree", "add", worktree);
-    const name = agentNames("sp", worktree, "0042").for("owner");
-    assert.equal(cli(worktree, "agent-name", task, "owner").stdout, `${name}\n`);
-    assert.equal(cli(worktree, "agent-name", "0042", "owner").stdout, `${name}\n`);
+    const name = agentNames("sp", worktree, "0042").for("planner");
+    assert.equal(cli(worktree, "agent-name", task, "planner").stdout, `${name}\n`);
+    assert.equal(cli(worktree, "agent-name", "0042", "planner").stdout, `${name}\n`);
 
     set(path.join(dir, "absent"));
-    const invalid = cli(code, "agent-name", "0042", "owner");
+    const invalid = cli(code, "agent-name", "0042", "planner");
     assert.equal(invalid.status, 2);
     assert.match(invalid.stdout, /not an existing folder/);
   });
