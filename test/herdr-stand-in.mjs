@@ -245,6 +245,7 @@ case " $* " in *" --output-format stream-json "*) printf '%s\\n' ${q(INIT)} ;; *
   fs.writeFileSync(
     clock,
     `import fs from "node:fs";
+import "node:os"; // loaded before the platform is replaced: Node 20 and 22 choose the temporary folder by it then
 const system = process.env.FAKE_HERDR + "/system";
 Object.defineProperty(process, "platform", { value: fs.existsSync(system) ? fs.readFileSync(system, "utf8") : "darwin" });
 const slept = () => {
