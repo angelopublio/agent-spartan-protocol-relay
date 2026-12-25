@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { agySkill, homeIn, hostEnv, loadHosts } from "../core/hosts.mjs";
+import { repoRoot } from "../core/roots.mjs";
 
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const REPO_SLUG = "angelopublio/agent-spartan-protocol-relay";
@@ -12,13 +14,18 @@ export const PLUGIN_ID = "spartan-relay";
 export const MIN_HERDR = "0.9.0";
 export const MIN_NODE_MAJOR = 20;
 
-// Agent CLIs the relay can bind, and the skill folder each one reads.
+// Agent CLIs the relay can bind, and the skill folder each one reads. Antigravity reads several,
+// so its skills are found with `antigravitySkill` instead.
 export const AGENTS = [
   { host: "Claude Code", command: "claude", skills: ".claude/skills" },
   { host: "Codex", command: "codex", skills: ".agents/skills" },
   { host: "Cursor", command: "cursor-agent", skills: ".agents/skills" },
   { host: "Grok", command: "grok", skills: ".agents/skills" },
+  { host: "Antigravity", command: "agy", skills: null },
 ];
+
+// The commands in AGENTS, for a text that lists them.
+export const agentCommands = (last) => `${AGENTS.slice(0, -1).map((a) => a.command).join(", ")}${last}${AGENTS.at(-1).command}`;
 
 export function home() {
   return process.env.HOME || os.homedir();
@@ -66,11 +73,24 @@ export function herdrPlugin() {
 // Skill folders for the agents found on this machine, each with the agents that read it.
 export function skillDirs(agents = AGENTS.filter((a) => which(a.command))) {
   const dirs = new Map();
-  for (const a of agents) {
+  for (const a of agents.filter((agent) => agent.skills)) {
     const dir = path.join(home(), a.skills);
     dirs.set(dir, [...(dirs.get(dir) || []), a.host]);
   }
   return [...dirs].map(([dir, hosts]) => ({ dir, hosts }));
+}
+
+// The copy of a skill that Antigravity loads, as a run started in `cwd` finds it.
+export function antigravitySkill(name, cwd = process.cwd()) {
+  let workspace = null;
+  let env = process.env;
+  try {
+    workspace = repoRoot(cwd);
+    env = hostEnv(loadHosts(workspace).Antigravity);
+  } catch {
+    /* not in a repository, or a hosts.json that a run refuses by itself */
+  }
+  return agySkill(name, { home: homeIn(env), workspace });
 }
 
 // How far below a host's skill folder a second copy is still that host's. A sync directory

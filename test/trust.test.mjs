@@ -35,6 +35,7 @@ git(CODE, "worktree", "add", TREE);
 
 const FILES = { claude: ".claude.json", grok: ".grok/trusted_folders.toml", codex: ".codex/config.toml" };
 const KINDS = Object.keys(FILES);
+const AGY_FILE = ".gemini/antigravity-cli/settings.json"; // JSON, with a list of its own form
 const entry = {
   claude: (dir, trusted = true) => JSON.stringify({ projects: { [dir]: { hasTrustDialogAccepted: trusted } } }),
   grok: (dir, trusted = true) => `[folders."${dir}"]\ntrusted = ${trusted}\n`,
@@ -211,6 +212,22 @@ test("the configuration variables move the file, and the account wrapper hides i
   }
 });
 
+test("Antigravity's one list of folders answers for the checkout itself and for nothing around it", () => {
+  const agy = (text, opts = {}) => answer("agy", text === null || typeof text === "string" ? text : JSON.stringify(text), { at: AGY_FILE, ...opts });
+  const listed = (...dirs) => ({ theme: "x", trustedWorkspaces: dirs });
+  assert.deepEqual(agy(listed("/path/to/other", CODE)), { state: "trusted", file: AGY_FILE });
+  for (const text of [{}, { theme: "x" }, listed(), listed("/path/to/other"), listed(`${CODE}-beside`), listed(NESTED)]) assert.equal(agy(text).state, "not trusted", JSON.stringify(text));
+  for (const text of [null, "", "{", "null", "[]", '"x"', "1", { trustedWorkspaces: CODE }, { trustedWorkspaces: null }, { trustedWorkspaces: { [CODE]: true } }, listed(CODE, 1), listed(CODE, null)]) assert.equal(agy(text).state, "could not check", JSON.stringify(text));
+  // It is not known whether a trusted folder covers what is below it, or its linked worktrees.
+  for (const dir of [ROOT, `${ROOT}/`, "/"]) assert.equal(agy(listed(dir)).state, "could not check", dir);
+  assert.equal(agy(listed(CODE), { folder: NESTED }).state, "could not check");
+  assert.equal(agy(listed(CODE), { folder: TREE }).state, "could not check");
+  assert.equal(agy(listed(TREE), { folder: TREE }).state, "trusted");
+  assert.equal(agy(listed("/path/to/other"), { folder: TREE }).state, "not trusted");
+  assert.equal(agy({}, { folder: TREE }).state, "not trusted");
+  assert.equal(trustCommand({ kind: "agy", folder: "/a b" }), "cd '/a b' && agy");
+});
+
 // The real `doctor` in a repository that binds `hosts`, with nothing of this machine in reach.
 function doctor({ home, code = CODE, hosts = ["Claude Code", "Grok", "Codex", "Cursor"], opsRoot = null, overrides = null, mount = null, env = {} }) {
   const bin = path.join(home, "bin");
@@ -284,6 +301,28 @@ test("doctor accepts Grok as reviewer when the tasks are elsewhere, and names on
   const rows = lines.filter((l) => /Grok/.test(l));
   assert.deepEqual(rows.filter((l) => /trusts? /.test(l)), [`✔ Grok trusts ${CODE} (${path.join(home, FILES.grok)})`]);
   assert.deepEqual(rows.filter((l) => l.includes(ops)), []);
+});
+
+test("doctor accepts Antigravity in every role when the tasks are elsewhere, with one trust row and no other value of its file", () => {
+  const home = path.join(ROOT, "agy-roles");
+  const ops = path.join(repository(path.join(ROOT, "private-agy")), "project");
+  fs.mkdirSync(ops);
+  const ran = path.join(home, "ran");
+  fs.chmodSync(put(path.join(home, "bin", "agy"), `#!/bin/sh\necho x > '${ran}'\n`), 0o755);
+  const file = path.join(home, AGY_FILE);
+  for (const [dirs, sign, says] of [[[CODE], "✔", "Antigravity trusts"], [["/MARKER/other"], "✖", "Antigravity does not trust"], [[ROOT, "/MARKER"], "•", "Could not check whether Antigravity trusts"]]) {
+    put(file, JSON.stringify({ MARKER: "MARKER", trustedWorkspaces: dirs, permissions: { allow: ["command(MARKER)"] } }));
+    const before = fs.readFileSync(file);
+    const res = doctor({ home, hosts: Array(4).fill("Antigravity"), opsRoot: ops });
+    const rows = res.stdout.split("\n");
+    for (const role of ["planner", "reviewer.plan", "implementer", "reviewer.implementation"]) assert.ok(rows.includes(`✔ ${role}: Antigravity, m high`), res.stdout);
+    assert.equal(res.rows.length, 1, res.stdout);
+    assert.ok(res.rows[0].startsWith(`${sign} ${says} ${CODE}`), res.rows[0]);
+    assert.ok(res.rows[0].includes(file), res.rows[0]);
+    assert.ok(!res.all.includes("MARKER"), res.all);
+    assert.ok(fs.readFileSync(file).equals(before));
+  }
+  assert.equal(fs.existsSync(ran), false); // doctor never starts it
 });
 
 test("nothing else in those files reaches doctor's output, and they are left as they were", () => {

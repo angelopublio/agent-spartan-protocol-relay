@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { shellQuote as quote } from "../core/hosts.mjs";
 import { canonical } from "../core/roots.mjs";
 import { which } from "./environment.mjs";
 
@@ -18,12 +19,14 @@ export const TRUSTED = "trusted";
 export const NOT_TRUSTED = "not trusted";
 export const COULD_NOT_CHECK = "could not check";
 
-// Where each host records trust, and how its file is read. `wrapped` marks the hosts whose
-// configuration folder the shipped account wrapper chooses.
+// Where each host records trust, and how its file is read. `variable` moves the folder, for a host
+// that documents one. `wrapped` marks the hosts whose configuration folder the shipped account
+// wrapper chooses.
 const HOSTS = {
   claude: { command: "claude", variable: "CLAUDE_CONFIG_DIR", fallback: "", file: ".claude.json", read: claudeAnswer, wrapped: true },
   grok: { command: "grok", variable: "GROK_HOME", fallback: ".grok", file: "trusted_folders.toml", read: grokAnswer, wrapped: false },
   codex: { command: "codex", variable: "CODEX_HOME", fallback: ".codex", file: "config.toml", read: codexAnswer, wrapped: true },
+  agy: { command: "agy", variable: null, fallback: ".gemini/antigravity-cli", file: "settings.json", read: agyAnswer, wrapped: false },
 };
 
 export const recordsTrust = (kind) => Object.hasOwn(HOSTS, kind);
@@ -37,7 +40,7 @@ function environment(env) {
 export function folderTrust({ kind, folder, cwd = folder, env = {} }) {
   const host = HOSTS[kind];
   const vars = environment(env);
-  const chosen = vars[host.variable];
+  const chosen = host.variable && vars[host.variable];
   if (!chosen && host.wrapped) {
     const command = which(host.command);
     if (command && isAccountWrapper(command)) return { state: COULD_NOT_CHECK, file: command };
@@ -52,12 +55,10 @@ export function folderTrust({ kind, folder, cwd = folder, env = {} }) {
   return { state, file };
 }
 
-const quote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
-
 // The command with which the human settles a folder. The relay never runs it.
 export function trustCommand({ kind, folder, env = {} }) {
   const { command, variable } = HOSTS[kind];
-  const chosen = environment(env)[variable];
+  const chosen = variable && environment(env)[variable];
   return `cd ${quote(folder)} && ${chosen ? `${variable}=${quote(String(chosen))} ` : ""}${command}`;
 }
 
@@ -100,6 +101,21 @@ function claudeAnswer(text, { main }) {
     return typeof accepted === "boolean" ? accepted : null;
   });
   return verdict(answers);
+}
+
+// Antigravity keeps one list of folders beside its other settings, and saves only settings that
+// differ from their default, which here is an empty list. Whether a trusted folder covers a
+// repository below it, or a main checkout its linked worktrees, is not established.
+function agyAnswer(text, { top, main, linked }) {
+  const settings = JSON.parse(text);
+  if (!isObject(settings)) return COULD_NOT_CHECK;
+  if (!Object.hasOwn(settings, "trustedWorkspaces")) return NOT_TRUSTED;
+  const listed = settings.trustedWorkspaces;
+  if (!Array.isArray(listed) || listed.some((dir) => typeof dir !== "string")) return COULD_NOT_CHECK;
+  if (listed.some((dir) => top.includes(dir))) return TRUSTED;
+  if (linked && listed.length && (!main || listed.some((dir) => main.includes(dir)))) return COULD_NOT_CHECK;
+  const above = (dir) => dir && top.some((folder) => folder.startsWith(dir.endsWith("/") ? dir : `${dir}/`) || `${folder}/` === dir);
+  return listed.some(above) ? COULD_NOT_CHECK : NOT_TRUSTED;
 }
 
 function grokAnswer(text, repository) {

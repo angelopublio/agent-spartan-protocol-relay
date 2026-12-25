@@ -7,7 +7,7 @@ import { lockPath } from "../core/lock.mjs";
 import { OPS_SETTING, canonical, insideCode, operationalRoot, repoRoot, sameRepository } from "../core/roots.mjs";
 import { describeLimit, reviewLimit } from "../core/tasks-section.mjs";
 import {
-  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, versionAtLeast, which, withoutHardLinks,
+  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PLUGIN_ID, agentCommands, antigravitySkill, cursorOverride, herdrPlugin, herdrVersion, output, skillDirs, skillInstalled, skillMissing, versionAtLeast, which, withoutHardLinks,
 } from "./environment.mjs";
 import { taskFileRows } from "./task-files.mjs";
 import { NOT_TRUSTED, TRUSTED, folderTrust, recordsTrust, trustCommand } from "./trust.mjs";
@@ -52,6 +52,17 @@ export function skillCheck(dir, name, hosts) {
   };
 }
 
+// The same row for Antigravity, about the one copy it would load. A copy nested deeper does not
+// count, and neither does a complete one that a folder higher in its order hides.
+export function antigravitySkillCheck(name, cwd) {
+  const { folders, dir, both } = antigravitySkill(name, cwd);
+  if (both) return { ok: false, label: `skill ${name} is in two folders (Antigravity)`, hint: `${both.join(" and ")}: it is not known which one agy loads, so a run stops. Keep one of them` };
+  if (!dir) return { ok: false, label: `skill ${name} (Antigravity)`, hint: `not directly in ${folders.join(", ")}; ${SKILL_HINTS[name] || "run setup"}` };
+  const missing = skillMissing(dir) || ["SKILL.md"];
+  if (!missing.length) return { ok: true, label: `skill ${name} in ${path.dirname(dir)} (Antigravity)`, hint: "" };
+  return { ok: false, label: `skill ${name} in ${dir} (Antigravity) is not usable`, hint: `missing ${missing.join(", ")}; agy loads this copy before any other, so reinstall or remove it` };
+}
+
 // One doctor row for a folder a bound host works in. Trusting it is the human's decision, so
 // the row gives the command and nothing runs it. A record that cannot be read is no failure: a
 // run reads the host's own question off its pane in any case.
@@ -87,10 +98,16 @@ export function checks({ cwd = process.cwd() } = {}) {
   add(Boolean(plugin), `herdr plugin ${PLUGIN_ID}${plugin ? ` ${plugin.version} (${plugin.source?.kind || "installed"})` : ""}`, "run setup, or herdr plugin install angelopublio/agent-spartan-protocol-relay/adapters/herdr");
 
   const agents = AGENTS.filter((a) => which(a.command));
-  add(agents.length ? true : false, `Agent CLIs: ${agents.map((a) => a.host).join(", ") || "none found"}`, "install at least one of claude, codex, cursor-agent, grok");
+  add(agents.length ? true : false, `Agent CLIs: ${agents.map((a) => a.host).join(", ") || "none found"}`, `install at least one of ${agentCommands(", ")}`);
   for (const { dir, hosts } of skillDirs(agents)) {
     for (const skill of ["spartan", "spartan-relay-cockpit"]) {
       const skillRow = skillCheck(dir, skill, hosts);
+      add(skillRow.ok, skillRow.label, skillRow.hint);
+    }
+  }
+  if (agents.some((a) => a.host === "Antigravity")) {
+    for (const skill of ["spartan", "spartan-relay-cockpit"]) {
+      const skillRow = antigravitySkillCheck(skill, cwd);
       add(skillRow.ok, skillRow.label, skillRow.hint);
     }
   }
@@ -164,7 +181,8 @@ export function checks({ cwd = process.cwd() } = {}) {
       for (const host of bound) {
         const { kind, env } = hosts[host];
         if (!recordsTrust(kind)) continue;
-        // Only Claude Code is given the operational root as a folder of its own.
+        // Claude Code asks about the operational root too. Antigravity is also given that folder, but was
+        // not seen to ask about it.
         for (const folder of [repo, ...(external && kind === "claude" ? [ops] : [])]) {
           const row = trustRow({ host, kind, folder, cwd: repo, env });
           add(row.ok, row.label, row.hint);

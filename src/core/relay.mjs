@@ -4,8 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { Stop, log } from "./errors.mjs";
 import { rerunNotes, stopIfSignalled, stopSignalOf } from "./interrupt.mjs";
-import { accessArgs, loadHosts, resolveHost, withToken, CONFIG_NAME } from "./hosts.mjs";
-import { readBindings, bindingFor, modelArgs } from "./bindings.mjs";
+import { launchArgs, loadHosts, resolveHost, withToken, CONFIG_NAME } from "./hosts.mjs";
+import { readBindings, bindingFor } from "./bindings.mjs";
 import { readTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse } from "./task.mjs";
 import { readHistory, reviewCycle, recordedCapture, countsFor, captureName, lostCaptureName, blockedCaptureName, numberedName, idValue } from "./history.mjs";
 import { agentNames, authorRole, isAuthor, sessionRole, taskNumber, whose } from "./names.mjs";
@@ -289,6 +289,9 @@ export function run(opts, adapter, onDispatch = () => {}) {
     return { host, binding };
   };
 
+  // The launch arguments of the session a round needs. It refuses what cannot be launched.
+  const argsFor = (action, { host, binding }) => launchArgs({ hosts, host, mode: action.readOnly ? "reviewer" : "producer", opsRoot: state.opsRoot, binding, repo });
+
   // One dispatch. A stop has to name the agent that is still working, so the round is
   // published before its prompt goes out and withdrawn once the agent is done: a stop between
   // rounds must not name a pane whose agent has already finished.
@@ -332,8 +335,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
     const action = nextAction(state.task);
     const { host, binding } = route(action);
     const h = hosts[host];
-    const mode = action.readOnly ? "reviewer" : "producer";
-    const access = accessArgs({ host, kind: h.kind, mode, opsRoot: state.opsRoot });
+    const args = argsFor(action, { host, binding });
     if (action.role !== "arbiter") {
       const arb = state.bindings?.[`arbiter.${action.reviewKind}`];
       log(`arbiter.${action.reviewKind}: ${arb ? `${arb.host}, ${arb.model} ${arb.effort}, after review ${maxCycles} without APPROVED` : "not bound; the run stops at the cycle limit"}`);
@@ -347,7 +349,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
     }
     if (action.readOnly) logPhase(action, phaseState(action));
     log(`next: ${action.id} ${action.role} (${action.readOnly ? "read-only" : "writable"}) on ${host}${binding ? ` via AGENTS.md ${binding.binding}` : " via the handoff"}`);
-    log(`launch: ${adapter.describeLaunch(names.for(sessionRole(action)), h.kind, [...h[mode], ...access, ...modelArgs(h.kind, binding)])}`);
+    log(`launch: ${adapter.describeLaunch(names.for(sessionRole(action)), h.kind, args)}`);
     if (Object.keys(h.env || {}).length) log(`pane env: ${Object.keys(h.env).join(", ")}`);
     if (opts.paneGuard === false) log("pane guard: off; the relay will type into a pane whatever its screen shows");
     log(`prompt:\n${promptText(host, action.prompt)}`);
@@ -408,7 +410,7 @@ export function run(opts, adapter, onDispatch = () => {}) {
         state.task = readTask(taskPath);
         const action = nextAction(state.task);
         const { host, binding } = route(action);
-        accessArgs({ host, kind: hosts[host].kind, mode: action.readOnly ? "reviewer" : "producer", opsRoot: state.opsRoot }); // refuses before any session is closed or opened
+        argsFor(action, { host, binding }); // refuses before any session is closed or opened
 
         if (!action.readOnly) {
           // Any role but the two authors gets a session of its own for this one round, so that work
@@ -455,7 +457,12 @@ export function run(opts, adapter, onDispatch = () => {}) {
           lock.setRound(null);
           onDispatch(null);
         }
-        if (changed) throw new Stop(`the read-only ${action.role} changed ${changed}; inspect pane ${reviewer.pane} and git status${external ? ` in ${repo} and in ${ops}` : ""}`);
+        // What was saved or switched while the round ran may have been used, so the round counts for
+        // nothing. It is asked after the comparison, which stands whatever this says.
+        const refused = adapter.reviewRefusal(reviewer);
+        const unsafe = refused && `${refused}. What the round was allowed to do is therefore not known, so nothing was captured or counted`;
+        if (changed) throw new Stop(`the read-only ${action.role} changed ${changed}; inspect pane ${reviewer.pane} and git status${external ? ` in ${repo} and in ${ops}` : ""}${unsafe ? `. Also, ${unsafe}` : ""}`);
+        if (unsafe) throw new Stop(`the ${action.role} round of ${action.id} is back in pane ${reviewer.pane}, which is left open, but ${unsafe}`);
         // A capture is created and never replaced. One that counts exists at most once per
         // handoff; one that does not count takes the next free name, so the earlier one stays.
         const write = (name) => {

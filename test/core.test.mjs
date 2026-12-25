@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Stop } from "../src/core/errors.mjs";
-import { DEFAULT_HOSTS, accessArgs, resolveHost, hostForKind, withToken } from "../src/core/hosts.mjs";
+import { DEFAULT_HOSTS, accessArgs, resolveHost, hostForKind, shellQuote, withToken } from "../src/core/hosts.mjs";
 import { parseBindings, bindingFor, modelArgs } from "../src/core/bindings.mjs";
 import { parseTask, nextAction, lastVerdict, captureBodyLines, capturedTheResponse, MIN_CAPTURE_BODY_LINES } from "../src/core/task.mjs";
 import { abandonedRound, afterReview, changedParts, folderFingerprint, persistPrompt, blockedStop } from "../src/core/relay.mjs";
@@ -727,11 +727,25 @@ test("accessArgs grants the other folder only to the combinations known to work"
   }
 });
 
+test("accessArgs gives Antigravity the other folder in both modes, and nothing when there is none", () => {
+  for (const mode of ["producer", "reviewer"]) {
+    assert.deepEqual(accessArgs({ host: "Antigravity", kind: "agy", mode, opsRoot: "/ops" }), ["--add-dir", "/ops"]);
+    assert.deepEqual(accessArgs({ host: "Antigravity", kind: "agy", mode, opsRoot: null }), []);
+  }
+});
+
+test("an argument is quoted only when a shell would split or change it", () => {
+  for (const plain of ["--model", "gemini-4-neon", "/path/to/x", "a=b", "x:y,z@1.2+3%"]) assert.equal(shellQuote(plain), plain);
+  const odd = ["", "a b", "it's", '"', "$HOME", "`x`", "*", "[a]", "~", "~/x", "=ls", "a;b", "a\nb", "\\", "Bash(git diff:*)", "{a,b}", "#", "!x"];
+  assert.deepEqual(execFileSync("/bin/sh", ["-c", `printf '%s\\0' ${odd.map(shellQuote).join(" ")}`], { encoding: "utf8" }).split("\0").slice(0, -1), odd);
+  for (const arg of odd) assert.match(shellQuote(arg), /^'/);
+});
+
 test("accessArgs lets Grok review with no extra argument, and a refusal lists every supported combination", () => {
   assert.deepEqual(accessArgs({ host: "Grok", kind: "grok", mode: "reviewer", opsRoot: "/ops" }), []);
   assert.throws(
     () => accessArgs({ host: "Grok", kind: "grok", mode: "producer", opsRoot: "/ops" }),
-    (e) => e instanceof Stop && e.message.includes(" Supported: Claude Code as producer or reviewer, and Codex or Grok as reviewer. "),
+    (e) => e instanceof Stop && e.message.includes(" Supported: Claude Code or Antigravity as producer or reviewer, and Codex or Grok as reviewer. "),
   );
 });
 

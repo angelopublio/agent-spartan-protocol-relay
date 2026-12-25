@@ -62,6 +62,8 @@ export function modelArgs(kind, binding) {
     }
     case "grok":
       return ["-m", model, ...(withEffort ? ["--reasoning-effort", effort] : [])];
+    case "agy":
+      return ["--model", model, ...(withEffort ? ["--effort", effort === "max" ? "xhigh" : effort] : [])];
     default:
       throw new Stop(`no model flag is known for kind ${kind}; remove its Model from AGENTS.md or extend modelArgs`);
   }

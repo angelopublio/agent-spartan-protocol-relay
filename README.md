@@ -1,6 +1,6 @@
 # Agent Spartan Protocol Relay
 
-Run an [Agent Spartan Protocol](https://github.com/angelopublio/agent-spartan-protocol) task across Claude Code, Codex, Cursor and Grok without carrying handoffs between them by hand. The relay reads each task's next handoff, opens the bound agent in a terminal-multiplexer pane, sends the prompt, and carries every read-only review back to the producer that records it. You watch every session and answer any of them.
+Run an [Agent Spartan Protocol](https://github.com/angelopublio/agent-spartan-protocol) task across Claude Code, Codex, Cursor, Grok and Google's Antigravity CLI (`agy`) without carrying handoffs between them by hand. The relay reads each task's next handoff, opens the bound agent in a terminal-multiplexer pane, sends the prompt, and carries every read-only review back to the producer that records it. You watch every session and answer any of them.
 
 The relay replaces the [Agent Spartan Protocol Bridge](https://github.com/angelopublio/agent-spartan-protocol-bridge), which is retired. A repository's `## Agent hosts` table carries over unchanged; see [Coming from the Bridge](#coming-from-the-bridge).
 
@@ -16,6 +16,7 @@ Supported backend: [herdr](https://herdr.dev).
 | `adapters/herdr/` | The herdr plugin: actions to open a repository's workspace, run the relay, open a cockpit pane, and install the Cursor detection fix. |
 | `skills/spartan-relay-cockpit/` | An agent skill for the cockpit: the assistant session that conducts tasks with the relay and calls you only for decisions. |
 | `docs/configure-a-project.md` | How to configure a project: hosts, accounts, where its tasks are, how many reviews a phase may take, and what the cockpit may do. |
+| `docs/antigravity.md` | What is different with Antigravity CLI: who can have it as a reviewer, its limits, and its messages. |
 | `examples/hosts.example.json` | Optional launch flags and Spartan invocation token per host. |
 | `examples/agent-profiles/` | Optional wrappers that pick a different account per repository. |
 
@@ -45,7 +46,7 @@ spartan-relay doctor
 
 If you bind Cursor, run the plugin action **Spartan: install Cursor detection fix** once per machine (see [Agent state detection](#agent-state-detection)). With nvm or another Node version manager, the command belongs to the Node version that installed it; reinstall after switching versions.
 
-If different repositories sign in with different accounts, see the optional [account wrappers](examples/agent-profiles/README.md); the relay works with them and does not need them.
+If different repositories sign in with different accounts, see the optional [account wrappers](examples/agent-profiles/README.md); the relay works with them and does not need them. They cover neither Grok nor Antigravity.
 
 ## Set up a repository
 
@@ -78,9 +79,9 @@ If different repositories sign in with different accounts, see the optional [acc
 
 ### Trust the folders beforehand
 
-Claude Code, Grok and Codex ask whether you trust a folder the first time they open in it. Trust lets that folder's hooks, plugins and instructions run, so the answer is yours, once per host and folder. The relay never gives it: it passes no trust flag, presses no key, and writes no host's trust file. Settle it before the first run by starting each bound host once in the folder and answering there.
+Claude Code, Grok, Codex and Antigravity ask whether you trust a folder the first time they open in it. Trust lets that folder's hooks, plugins and instructions run, so the answer is yours, once per host and folder. The relay never gives it: it passes no trust flag, presses no key, and writes no host's trust file. Settle it before the first run by starting each bound host once in the folder and answering there.
 
-`spartan-relay doctor` has one row per bound host and folder: the checkout for Claude Code, Grok and Codex, and also the [operational root](#keep-the-tasks-in-another-folder) for Claude Code when it is another folder.
+`spartan-relay doctor` has one row per bound host and folder: the checkout for Claude Code, Grok, Codex and Antigravity, and also the [operational root](#keep-the-tasks-in-another-folder) for Claude Code when it is another folder.
 
 | Row | Meaning |
 | --- | --- |
@@ -95,9 +96,10 @@ Each row names the file it looked at:
 | Claude Code | `.claude.json` in `CLAUDE_CONFIG_DIR`, or in your home folder | The repository's main checkout, also for its linked worktrees. |
 | Grok | `trusted_folders.toml` in `GROK_HOME`, or in `~/.grok` | The checkout itself. |
 | Codex | `config.toml` in `CODEX_HOME`, or in `~/.codex` | The checkout itself. |
+| Antigravity | `.gemini/antigravity-cli/settings.json` in your home folder | The checkout itself. |
 
 - A repository nested inside a trusted one is not covered by it.
-- In a linked worktree without an entry of its own, Grok and Codex rows say `Could not check` when the main checkout is trusted, because it is not known whether that covers the worktree.
+- In a linked worktree without an entry of its own, Grok, Codex and Antigravity rows say `Could not check` when the main checkout is trusted, because it is not known whether that covers the worktree.
 - With the [account wrappers](examples/agent-profiles/README.md) and no configuration variable set, the wrapper chooses the folder when the host starts. The Claude Code and Codex rows then say `Could not check` and name the wrapper.
 - Answer Grok's question in a Grok started without a sandbox. Under a read-only sandbox, which is how the relay starts it as a reviewer, Grok cannot save the answer and asks again in every new session. If it opens without asking, nothing is needed there, even while the row stays.
 
@@ -113,8 +115,19 @@ Model and effort become each CLI's own flags:
 | Codex | `-c model="<model>" -c model_reasoning_effort="<effort>"`, with `max` sent as `xhigh` |
 | Cursor | `--model <model>[effort=<effort>]`, or the model alone when its name already ends in an effort |
 | Grok | `-m <model> --reasoning-effort <effort>` |
+| Antigravity | `--model <model> --effort <effort>`, with `max` sent as `xhigh` |
 
 Effort `none` sends no effort argument.
+
+### Antigravity as a reviewer
+
+Antigravity can be planner or implementer like any other host, but without a custom `statusLine`. As reviewer or arbiter it needs all of this:
+
+- agy 1.6.4 on macOS.
+- No MCP servers, hooks, custom agents, `statusLine` or `title`, and no plugin with its own sign-in.
+- No "always allow" saved for anything but reading files, and no settings or projects of the Antigravity app that the relay does not know.
+
+If yours does not meet them, keep it as it is and bind another host for those two roles. The relay checks this before it opens the session, before it submits anything to it, and before it takes the result. It is a check of known states, not a guarantee that the session is read-only. [Antigravity with the relay](docs/antigravity.md) has the details, the limits, and everything else that is different.
 
 ## Run a task
 
@@ -190,6 +203,7 @@ When the two roots differ, these hosts are supported, and any other host or role
 | Codex | no | yes, needs no extra flag |
 | Grok | no | yes, needs no extra flag |
 | Cursor | no | no |
+| Antigravity | yes, started with `--add-dir <operational root>` | yes, [under conditions](#antigravity-as-a-reviewer), started with `--add-dir <operational root>` |
 
 Each prompt also gains one line saying that paths under `spartan/` and `.spartan-relay/` are relative to the operational root. A session the relay adopts must report a working directory whose Git top level is the code root; one in another checkout, in a repository nested inside this one, or with no reported directory stops the run. The relay cannot see which folders that session was given, so start your planner with the flag yourself:
 
@@ -197,12 +211,14 @@ Each prompt also gains one line saying that paths under `spartan/` and `.spartan
 claude --add-dir "$(spartan-relay ops-root)"
 ```
 
+For an Antigravity planner, use the whole command in the [cockpit's reference](skills/spartan-relay-cockpit/references/herdr.md#starting-the-planner), not this flag alone.
+
 As observed with Claude Code 2.1.356, a session started with `--add-dir` for a folder it does not trust asks a second question, `Adding a new directory:`, after the one about the checkout:
 
 - **"Your answer holds for this session"** means that the question returns in every new session, so in every review. Start `claude` once in the operational root and trust the folder there, and later sessions do not ask. That trust covers the whole repository, not only one project's folder.
 - **`No, start without it`** does not end the session. It leaves the session without the task folder, and the relay cannot tell which answer you gave: the run goes on, and the round then stops at a permission prompt or cannot read the task.
 
-**Not yet suitable for confidential client work.** A read-only reviewer cannot write, but it can read files outside the project, including other projects' folders in the same private repository. The relay does not limit that. A Grok reviewer cannot write the project either, but it can read files anywhere you can, and on macOS its network is limited through proxy settings, not blocked: a program that ignores those settings still connects.
+**Folders keep tasks organized, not isolated.** Read-only modes limit what a reviewer writes, not what it reads: it can read files outside the project, including other projects' folders in the same private repository. The relay does not narrow that. If one client's files must stay out of reach while you work for another, use a separate user account or machine for each. A Grok reviewer can read files anywhere you can, and on macOS its network is limited through proxy settings, not blocked: a program that ignores those settings still connects.
 
 ### The run lock
 
@@ -292,9 +308,9 @@ A reviewer's pane is closed as soon as its round is captured, the pane of a writ
 The relay waits on herdr's reading of each agent's state. herdr reads some hosts, Cursor among them, from the bottom lines of their pane, so the relay guards against misreadings:
 
 - Agent panes stay at least 60 columns wide, so a host's footer does not wrap over the lines herdr reads.
-- Before every prompt the relay reads the pane itself and refuses to type into a host that has a choice open, is on another model, or already holds unsent text. See [Reading the pane before typing into it](#reading-the-pane-before-typing-into-it).
-- After herdr reports a stalled prompt, the relay waits up to 120 seconds for the agent to start, and every 5 seconds of that wait it re-reads the agent's input box: a prompt still sitting there unsent, collapsed into Cursor's `[Pasted text …]` placeholder or shown in full, gets the Enter the host dropped, up to three times. It never sends a prompt twice: only the missing Enter.
-- A round counts as finished only when the agent stays idle for 10 seconds, so a brief idle reading while the host redraws does not end it.
+- Before every prompt the relay reads the pane itself and refuses to type into a host that has a choice open, already holds unsent text or, for Codex, shows another model. See [Reading the pane before typing into it](#reading-the-pane-before-typing-into-it).
+- After herdr reports a stalled prompt, the relay waits up to 120 seconds for the agent to start, and every 5 seconds of that wait it re-reads the agent's input box: a prompt still sitting there unsent, collapsed into Cursor's `[Pasted text …]` placeholder or shown in full, gets the Enter the host dropped, up to three times. For Antigravity only a prompt shown in full gets it; a collapsed one stops the run. It never sends a prompt twice: only the missing Enter.
+- A round counts as finished only when the agent stays idle for 10 seconds, so a brief idle reading while the host redraws does not end it. For Antigravity its screen also has to show that [no subagent or background task](docs/antigravity.md#when-a-round-is-finished) is running. A custom `statusLine` can hide the footer this needs, so use none with Antigravity in any role.
 - The task file, not the multiplexer's status, decides whether a round advanced.
 
 While Cursor waits on a background shell, it shows a `1 task` line under its input box that pushes its working hint out of the six lines herdr's Cursor manifest reads. `adapters/herdr/agent-detection/cursor.toml` is that manifest with wider regions; the plugin action installs it as a local override. A local override shadows herdr's remote manifest updates, so remove it (`~/.config/herdr/agent-detection/cursor.toml`) once herdr ships a Cursor manifest that handles the line.
@@ -305,15 +321,15 @@ A host can put a choice over its input box. Codex does it when a session nears i
 
 So the relay reads the pane before it types, and refuses it when the screen shows any of three things:
 
-- a choice drawn over the input box: numbered options with a caret, a host hint for answering, or a question above them; Codex's usage-limit wording even when it is redrawn in another shape; and the questions Claude Code and Grok ask about trusting a folder, whose options have no numbers;
+- a choice drawn over the input box: numbered options with a caret, a host hint for answering, or a question above them; Codex's usage-limit wording even when it is redrawn in another shape; and the questions Claude Code, Grok and Antigravity ask about trusting a folder, whose options have no numbers;
 - a status line naming a model other than the one `AGENTS.md` binds for that round, compared so that a shortened display name still matches and a different variant — a `-mini`, a `-max` — does not. A session you started yourself is checked for dialogs but not for its model: it runs the model you chose, which no binding was asked about;
 - an input box that already holds unsent text, which a prompt typed now would be appended to.
 
 The same reading runs at two more points: before the Enter the relay presses for a prompt a host left unsent, which is the one keystroke that could answer a dialog by itself, and once the round is back, because a round typed into a choice can come back looking finished. Each refusal prints one `⏸` line, sends one notification, and stops with `✋`: nothing is typed, the task file is untouched, and the same command resumes once you have answered the pane. The exception is a refusal while the producer was to record a verdict: that verdict is already captured, so [the next run stops at it](#a-recorded-verdict-is-never-overwritten).
 
-Detection is per host, in `src/core/host-screen.mjs`, keyed by the same `kind` as the host table. Codex's dialog and model line are read, and so are the trust questions of Claude Code and Grok, on top of the numbered-choice and input-box shapes every host shares. Cursor's entry holds only those shared shapes. A trust question counts only when its own last lines are the last thing on the screen, so an agent that quotes one above its input box is not mistaken for it. An unrecognised screen reports nothing rather than guessing, so a host the relay cannot read costs a missed dialog, never a stopped run on a pane that was fine. Nothing read off a screen is kept or printed raw: addresses, handles and identifier-shaped strings are redacted before a line is quoted, and quotes are capped, so no account identifier reaches a log or a notification.
+Detection is per host, in `src/core/host-screen.mjs`, keyed by the same `kind` as the host table. Codex's dialog and model line are read, and so are the trust questions of Claude Code, Grok and Antigravity, on top of the numbered-choice and input-box shapes every host shares. Cursor's entry holds only those shared shapes. A trust question counts only when its own last lines are the last thing on the screen, so an agent that quotes one above its input box is not mistaken for it. An unrecognised screen reports nothing rather than guessing, so a host the relay cannot read costs a missed dialog, never a stopped run on a pane that was fine. The two checks of Antigravity below are the exception. Nothing read off a screen is kept or printed raw: addresses, handles and identifier-shaped strings are redacted before a line is quoted, and quotes are capped, so no account identifier reaches a log or a notification.
 
-`--no-pane-guard` turns the whole reading off for a run, including the one below. It is the escape hatch for a pane the relay misreads — a transcript that ends in a numbered list can look like a choice — and every refusal that could be a misreading names it. A run with it can type over a question.
+`--no-pane-guard` turns the whole reading off for a run, including the one below. It is the escape hatch for a pane the relay misreads — a transcript that ends in a numbered list can look like a choice — and every refusal that could be a misreading names it. A run with it can type over a question. Two checks of Antigravity stay on: whether [a round is finished](docs/antigravity.md#when-a-round-is-finished), and [the check of a reviewer](docs/antigravity.md#what-the-relay-checks).
 
 ### Questions a host asks while it opens
 
@@ -326,9 +342,11 @@ While a question is open, the relay types nothing and presses no key. It prints 
 - The wait covers every choice the relay recognises, and any session herdr itself reports as blocked or not ready.
 - It covers sessions the relay opens. A session you started and the relay adopts is not waited for: a question open there stops the run before anything is typed.
 - A question drawn later than those ten seconds is still refused before typing, but as a stop you have to rerun. One drawn in the instant between the last reading and the prompt cannot be seen.
-- With `--no-pane-guard` the relay reads no screen. It then waits only when herdr answers that the session is not ready.
+- With `--no-pane-guard` the relay reads no screen while a session opens. It then waits only when herdr answers that the session is not ready.
 
 ## When the relay stops
+
+Messages about an Antigravity session are in [Antigravity with the relay](docs/antigravity.md#when-the-relay-stops). If a prompt was refused for an Antigravity reviewer, never submit it by hand: clear it from the input box.
 
 The relay stops whenever a human decision is needed and leaves every pane open, so you can read what happened. Running the same command again continues from the task file, unless a verdict was captured and not yet recorded, or a [run lock](#the-run-lock) says a round may still be out. Both stop the next run with a message that says what to do.
 
@@ -398,15 +416,17 @@ Captures that do not count (`.not-captured.txt` and `.blocked-on-host.txt`) are 
 | Codex | `codex` | `$spartan` | `--sandbox workspace-write --ask-for-approval on-request` | `--sandbox read-only --ask-for-approval never` |
 | Cursor | `cursor` | `/spartan` | `--sandbox enabled` | `--mode plan --sandbox enabled` |
 | Grok | `grok` | `/spartan` | none | `--sandbox read-only` |
+| Antigravity | `agy` | `/spartan` | `--mode accept-edits --sandbox` and settings that allow reading the skill | `--no-server --mode plan --sandbox` and settings that deny writing files, MCP tools, web reading, the browser and downloads, and allow reading the skill |
 
-Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/.spartan-relay/hosts.json` (that repository only; it wins) to change launch flags or the invocation token. See `examples/hosts.example.json`. Each field you set replaces that host's default field, so a reviewer override must keep its read-only flags. When the tasks are [in another folder](#keep-the-tasks-in-another-folder), it must also leave the reviewer able to read the operational root, which Grok's `--sandbox strict` does not; the relay does not check this. Model and effort belong in `AGENTS.md`. Credentials belong nowhere in these files.
+Create `~/.config/spartan-relay/hosts.json` (all repositories) or `<repository>/.spartan-relay/hosts.json` (that repository only; it wins) to change launch flags or the invocation token. See `examples/hosts.example.json`. Each field you set replaces that host's default field, so a reviewer override must keep its read-only flags. A host of kind `agy` is the exception: its `reviewer` field is refused, and its `producer` flags may not hold a prompt, such as `-p` or `-i`. When the tasks are [in another folder](#keep-the-tasks-in-another-folder), it must also leave the reviewer able to read the operational root, which Grok's `--sandbox strict` does not; the relay does not check this. Model and effort belong in `AGENTS.md`. Credentials belong nowhere in these files.
 
 ## Guarantees and limits
 
 - The relay never edits a task file, never decides a verdict, and stops at every ambiguity.
 - The relay never commits, pushes, opens a pull request or merges. The cockpit does, within what your `AGENTS.md` or you allow.
 - The relay never answers a host's dialog. A choice drawn over an input box is the human's to answer, not least because the one Codex draws near its usage limit decides which model the next round runs on, and a question about trusting a folder decides what may run on your machine.
-- Reviewers are read-only through each CLI's own flags plus a before-and-after comparison of the working tree, the commit `HEAD` points to, the task file and the task's captures; a change stops the run. What a reviewer may read is not limited.
+- Reviewers are started with each CLI's own read-only flags, and the relay compares the working tree, the commit `HEAD` points to, the task file and the task's captures before and after the round; a change stops the run. The comparison does not prevent a write, and it does not see one elsewhere or in a file Git ignores. What a reviewer may read is not limited.
+- An Antigravity reviewer also has to pass [its own check](#antigravity-as-a-reviewer). It can search the web without asking, and what it searches for can include text of your repository. If you cannot accept that, bind another host.
 - A captured verdict is never overwritten, and a handoff that has one is not reviewed again until you say so.
 - The verdict is read from the reviewer's terminal output (`SPARTAN-VERDICT: …` on the last line), not forced through a schema.
 - Producer writes are not confined to a declared scope. Review the diff before you commit.

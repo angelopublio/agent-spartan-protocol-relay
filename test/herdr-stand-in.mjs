@@ -6,6 +6,13 @@
 // relay does: a session it starts is live from then on, a rename and a title show, and a closed
 // pane is gone. Its folder also holds a `sleep` that returns at once, so the settling time costs
 // nothing. Each scenario has folders of its own, so several run at a time.
+//
+// `agent start` also leaves its arguments, one per NUL, in `argv.<n>`. `pane run` runs the command
+// as the pane's shell would. A world made with `agy` has a home folder of its own with the spartan
+// skill and what agy saves there, a clock that a sleep moves on, and a stand-in for `agy` in print
+// mode: it says its version, lists permission rules, hooks and agents, or prints its one `init` event
+// when it is asked for a stream. As the real one, it lists what `rules` holds and says nothing of a
+// rule that is only in its files. The relay takes the system for macOS there, on any machine.
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -55,7 +62,7 @@ export function repository(dir) {
 // One temporary folder: a code repository, a private repository with one folder per project,
 // and the stand-in. `external` keeps the task in the private repository; otherwise it is in the
 // checkout, with nothing configured unless `configured` names the checkout itself.
-export function world({ external = true, configured = external, task = {} } = {}) {
+export function world({ external = true, configured = external, task = {}, agy = false } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "spartan-relay-external-")));
   const code = repository(path.join(dir, "code"));
   const ops = external ? path.join(repository(path.join(dir, "private")), "project") : code;
@@ -67,7 +74,8 @@ export function world({ external = true, configured = external, task = {} } = {}
   fs.mkdirSync(w.fake);
   fs.mkdirSync(w.bin);
   fs.writeFileSync(w.task, taskText(task));
-  fs.writeFileSync(path.join(w.bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(w.bin, "sleep"), '#!/bin/sh\n[ -f "$FAKE_HERDR/clock" ] && echo "$1" >> "$FAKE_HERDR/clock"\nexit 0\n', { mode: 0o755 });
+  if (agy) antigravity(w);
   fs.writeFileSync(
     path.join(w.bin, "herdr"),
     `#!/bin/sh
@@ -91,6 +99,8 @@ holder() { for a in "$F"/agents/*; do [ -f "$a" ] || continue; load "\${a##*/}";
 # put another one in a pane.
 move() { holder "$1" && save "$HOLDER" "" "$REST"; load "$2"; save "$2" "$1" "$REST"; }
 gone() { rm -f "$F/agents/$1"; }
+pass() { echo "$1" >> "$F/clock"; } # lets that many seconds go by
+rules() { cp "$1" "$F/rules"; } # what agy lists from now on
 put() { save "$1" "$2" '"pane_id":"'$1'","agent":"claude","agent_status":"idle","workspace_id":"w1","cwd":"'"$PWD"'"'; }
 
 # A pane is a file too: title, both marks, tab, folder, whether its shell is at its prompt, size.
@@ -136,6 +146,7 @@ case "$1 $2" in
     if holder "$3"; then fail agent_name_taken "the name is taken"; fi
     if [ -f "$F/agents/$7" ]; then fail agent_pane_busy "an agent runs in the pane"; fi
     : > "$F/started"
+    printf '%s\\0' "$@" > "$F/argv.$C"
     if [ -f "$F/start.1" ]; then ANSWER=$( ( series start ) ); OK=$?; else ANSWER='{}'; OK=0; fi
     case "$OK$ANSWER" in 0*|*agent_not_ready*) save "$7" "$3" '"pane_id":"'$7'","agent":"'$5'","agent_status":"idle","workspace_id":"w1","cwd":"'"$PWD"'"' ;; esac
     printf '%s\\n' "$ANSWER"; exit $OK ;;
@@ -151,13 +162,15 @@ case "$1 $2" in
       *recent-unwrapped*) cat "$F/output" ;;
       *)
         [ -f "$F/screen-$3.1" ] && series "screen-$3"
-        [ -f "$F/screen-$3" ] && cat "$F/screen-$3" ;;
+        [ -f "$F/screen-$3" ] && { cat "$F/screen-$3"; exit 0; }
+        [ -f "$F/screen.1" ] && series screen ;;
     esac ;;
   "pane close") ( series close ) || exit 1; rm -f "$F/agents/$3" "$F/panes/$3" ;;
   "pane layout") loadpane "$4"; printf '{"result":{"layout":{"panes":['; eachpane layoutpane "$TAB"; printf ']}}}\\n' ;;
   "pane process-info")
     loadpane "$4"; PID=1; if [ "$PROMPT" != yes ] || [ -f "$F/agents/$4" ]; then PID=2; fi
     printf '{"result":{"process_info":{"shell_pid":1,"foreground_processes":[{"pid":%s}]}}}\\n' $PID ;;
+  "pane run") ( eval "$4" ) ;;
   "pane rename") loadpane "$3"; LABEL="$4"; savepane "$3"; printf '{}\\n' ;;
   "pane report-metadata")
     loadpane "$3"; P="$3"
@@ -177,6 +190,90 @@ exit 0
   return w;
 }
 
+// The five rules a read-only session of its own brings, and one answer of `agy -p "/permissions"`.
+export const DENIED = ["write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
+export const permissions = (scopes) => JSON.stringify({ command: { data: { permissions: scopes } } });
+export const RULES = permissions([{ scope: "project" }, { scope: "shared" }, { scope: "global", allow: ["read_file(/path/to/skill)"], deny: DENIED }]);
+
+// One answer of `/hooks` or `/agents`, and what agy saves on a machine where nobody saved anything.
+export const listed = (name, entries = []) => JSON.stringify({ status: "SUCCESS", num_turns: 0, command: { name, data: { [name]: entries } } });
+export const PROJECT = "config/projects/default-cli-project.json";
+export const SAVED = {
+  "antigravity-cli/settings.json": '{"model":"Gemini Neon (High)","trustedWorkspaces":["/path/to/code"]}',
+  "config/config.json": '{"plugins":{},"userSettings":{"globalPermissionGrants":{}}}',
+  [PROJECT]: '{"id":"default-cli-project","name":"Default","projectResources":{}}',
+  "config/mcp_config.json": "",
+};
+export function saveIn(folder, files) {
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+    fs.writeFileSync(path.join(folder, name), text);
+  }
+}
+
+// What agy prints when it has taken its arguments and gets no message.
+export const INIT = '{"event":"init","conversation_id":"c","init":{"cwd":"/path/to/code","tools":["run_command"],"permission_mode":"request-review"}}';
+
+// What a world needs for Antigravity: see the top of this file.
+function antigravity(w) {
+  w.home = path.join(w.dir, "home");
+  w.skill = path.join(w.home, ".agents", "skills", "spartan");
+  fs.mkdirSync(w.skill, { recursive: true });
+  fs.writeFileSync(path.join(w.skill, "SKILL.md"), "---\nname: spartan\n---\n");
+  saveIn(path.join(w.home, ".gemini"), SAVED);
+  fs.writeFileSync(
+    path.join(w.bin, "agy"),
+    `#!/bin/sh
+F="$FAKE_HERDR"
+rules() { cp "$1" "$F/rules"; }
+pass() { echo "$1" >> "$F/clock"; }
+# The version and the two other lists are counted and noted apart from the rules and the arguments.
+KEY=agy; SAYS="agy $1 $2"
+case "$1 $2" in --version*) KEY=agy-version ;; "-p /hooks") KEY=agy-hooks ;; "-p /agents") KEY=agy-agents ;; esac
+[ "$KEY" = agy ] || SAYS="asks agy $1 $2"
+C=0; [ -f "$F/count.$KEY" ] && read -r C < "$F/count.$KEY"; C=$((C+1)); echo $C > "$F/count.$KEY"
+echo "$SAYS" >> "$F/calls"
+[ "$KEY" = agy ] && { printf '%s\\0' "$PWD" "$HOME" "$@" > "$F/check.$C"; cat > "$F/stdin.$C"; }
+env | grep -E '^(GEMINI_HOME|ANTIGRAVITY_|JETSKI_)' >> "$F/moving"
+[ -f "$F/at.$KEY.$C" ] && . "$F/at.$KEY.$C"
+[ "$KEY" = agy ] || { cat "$F/$KEY"; exit; }
+case " $* " in *" --output-format stream-json "*) printf '%s\\n' ${q(INIT)} ;; *) cat "$F/rules" ;; esac
+`,
+    { mode: 0o755 },
+  );
+  const clock = path.join(w.dir, "clock.mjs");
+  fs.writeFileSync(
+    clock,
+    `import fs from "node:fs";
+import "node:os"; // loaded before the platform is replaced: Node 20 and 22 choose the temporary folder by it then
+const system = process.env.FAKE_HERDR + "/system";
+Object.defineProperty(process, "platform", { value: fs.existsSync(system) ? fs.readFileSync(system, "utf8") : "darwin" });
+const slept = () => {
+  let slept = 0;
+  try {
+    slept = fs.readFileSync(process.env.FAKE_HERDR + "/clock", "utf8").split("\\n").reduce((sum, s) => sum + Number(s), 0);
+  } catch {}
+  return slept * 1000;
+};
+const now = Date.now;
+Date.now = () => now() + slept();
+const tick = performance.now.bind(performance);
+performance.now = () => tick() + slept();
+`,
+  );
+  w.env = { HOME: w.home, NODE_OPTIONS: `--import ${new URL(`file://${clock}`).href}` };
+}
+// The arguments one call was given: the n-th session started, or the n-th check of agy.
+const nulls = (file) => fs.readFileSync(file, "utf8").split("\0").slice(0, -1);
+export const argvOf = (w, n = 1) => {
+  const all = nulls(path.join(w.fake, `argv.${n}`));
+  return all.slice(all.indexOf("--") + 1);
+};
+export const checkOf = (w, n = 1) => {
+  const [cwd, home, ...args] = nulls(path.join(w.fake, `check.${n}`));
+  return { cwd, home, args, stdin: fs.readFileSync(path.join(w.fake, `stdin.${n}`), "utf8") };
+};
+
 export const say = (json) => `printf '%s\\n' ${q(JSON.stringify(json))}`;
 export const status = (agent_status) => say({ result: { agent: { agent_status } } });
 export const listing = (agents) => say(agents);
@@ -193,9 +290,11 @@ export const raw = (text) => ({ raw: text });
 
 // What the stand-in answers from now on. Every series starts again. `agents` and `panes` are what
 // is there at first; an agent's pane needs no entry of its own. `snapshots` replaces the whole
-// answer about both, and `opened` the agents in it once one was started. A screen given as an array is a series of readings. `at` maps a call and
+// answer about both, and `opened` the agents in it once one was started. A screen given as an array is a series of readings,
+// and `screen` is what an agent without a screen of its own shows. `rules`, `hooks` and `custom` are what
+// agy lists of rules, hooks and agents, `version` what it calls itself, and `system` the one the relay sees. `at` maps a call and
 // its number, such as "agent-prompt.2", to what happens right before it is answered.
-export function script(w, { prompts = [], agents = null, panes = [], at = {}, snapshots = [], starts = [], opened = [], gets = [status("done")], waits = [], closes = [], output = answer("APPROVED"), screens = {} } = {}) {
+export function script(w, { prompts = [], agents = null, panes = [], at = {}, snapshots = [], starts = [], opened = [], gets = [status("done")], waits = [], closes = [], output = answer("APPROVED"), screens = {}, screen = [], rules = RULES, version = "1.6.4\n", hooks = listed("hooks"), custom = listed("agents"), system = "darwin" } = {}) {
   fs.rmSync(w.fake, { recursive: true, force: true });
   for (const dir of ["", "agents", "panes"]) fs.mkdirSync(path.join(w.fake, dir));
   const live = agents || [session(w)];
@@ -213,13 +312,16 @@ export function script(w, { prompts = [], agents = null, panes = [], at = {}, sn
   series("get", gets);
   series("wait", waits);
   series("close", closes);
+  series("screen", [screen].flat().map(drawn));
+  if (w.home) for (const [name, text] of [["clock", "0\n"], ["rules", rules], ["agy-version", version], ["agy-hooks", hooks], ["agy-agents", custom], ["system", system]]) fs.writeFileSync(path.join(w.fake, name), text);
   fs.writeFileSync(path.join(w.fake, "output"), output);
   fs.writeFileSync(path.join(w.fake, "calls"), "");
   for (const [name, text] of Object.entries(screens)) {
-    if (Array.isArray(text)) series(`screen-${name}`, text.map((t) => (t === null ? UNREADABLE : `printf '%s' ${q(t)}`)));
+    if (Array.isArray(text)) series(`screen-${name}`, text.map(drawn));
     else fs.writeFileSync(path.join(w.fake, `screen-${name}`), text);
   }
 }
+const drawn = (text) => (text === null ? UNREADABLE : `printf '%s' ${q(text)}`);
 export const failure = (code, message) => `printf '%s\\n' ${q(JSON.stringify({ error: { code, message } }))}; exit 1`;
 export const UNREADABLE = failure("agent_read_failed", "no screen");
 

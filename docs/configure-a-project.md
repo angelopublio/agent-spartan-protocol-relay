@@ -32,7 +32,7 @@ The **cockpit** is the agent session that conducts a task with the `spartan-rela
 | Column | What to write |
 | --- | --- |
 | `Binding` | The role, as in the next table. |
-| `Host` | `Claude Code`, `Codex`, `Cursor` or `Grok`. |
+| `Host` | `Claude Code`, `Codex`, `Cursor`, `Grok` or `Antigravity`. |
 | `Client context` | An alias for the account, such as `personal`. See [below](#client-context). |
 | `Model` | The model identifier that host's command accepts. |
 | `Effort` | `low`, `medium`, `high`, `max` or `none`. `none` sends no effort. |
@@ -47,6 +47,16 @@ The **cockpit** is the agent session that conducts a task with the `spartan-rela
 | `arbiter.implementation` | Rules once on the work, in the same way. |
 
 The order of the rows has no meaning for the relay.
+
+**Antigravity as a reviewer or arbiter has conditions**; as planner or implementer it only has to do without a custom `statusLine`, which can hide the footer the relay reads. The relay refuses a reviewer's or an arbiter's session unless:
+
+- agy is version 1.6.4 on macOS, the one that was examined.
+- No MCP server is configured for Antigravity, for all projects, in the repository or in a plugin. **If you use MCP servers with Antigravity, bind another host as reviewer.** A remote server and one that is switched off count too.
+- There are no hooks, custom agents, `statusLine` or `title`.
+- No plugin brings its own sign-in, an `auth.json` or a `remote_auth.json`. By Antigravity's documentation its commands could reach that service during a review. Antigravity's changelog names the second file with the first. What either does in a session was not tried.
+- No "always allow" is saved for anything but reading, and no settings or projects of the Antigravity app that the relay does not know.
+
+[SECURITY.md](../SECURITY.md) has the complete list and what the check cannot see.
 
 A role without a row follows the `- Host:` line of the task's handoff and that host's default model. Bind `planner` and `implementer` all the same: when a review result has to be recorded and that session is no longer live, the relay opens a new one from the row, and without the row it stops. When the table and the handoff name different hosts, the table wins and the relay says so. With the tasks in another folder, not every host can take every role: see [Keep the tasks in another folder](../README.md#keep-the-tasks-in-another-folder).
 
@@ -65,7 +75,7 @@ You sign in once in each folder, and from then on each project uses its own acco
 
 - Write the same alias in every row. With two aliases in one table, the wrapper ignores the table.
 - Anyone who can read the repository sees the alias. When the name of a company or a client is confidential, use a generic one such as `company`.
-- Grok is not wrapped, so the alias does not choose its account.
+- Grok and Antigravity are not wrapped, so the alias does not choose their account: one sign-in serves every folder.
 
 ## The Spartan tasks section
 

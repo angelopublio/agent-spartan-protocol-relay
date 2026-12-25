@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { doctor } from "./doctor.mjs";
 import {
-  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PROTOCOL_SLUG, REPO_SLUG, cursorOverride, herdrPlugin, herdrVersion, skillDirs, skillPresent, versionAtLeast, which,
+  AGENTS, MIN_HERDR, MIN_NODE_MAJOR, PROTOCOL_SLUG, REPO_SLUG, agentCommands, antigravitySkill, cursorOverride, herdrPlugin, herdrVersion, skillDirs, skillPresent, versionAtLeast, which,
 } from "./environment.mjs";
 
 function ask(question, { yes }) {
@@ -51,7 +51,7 @@ export function setup(opts = {}) {
   if (!which("git")) problems.push("Git");
   if (!hv || !versionAtLeast(hv, MIN_HERDR)) problems.push(`herdr ${MIN_HERDR} or newer (https://herdr.dev)`);
   const agents = AGENTS.filter((a) => which(a.command));
-  if (!agents.length) problems.push("at least one agent CLI: claude, codex, cursor-agent or grok");
+  if (!agents.length) problems.push(`at least one agent CLI: ${agentCommands(" or ")}`);
   if (problems.length) {
     process.stdout.write(`Install these first, then run setup again:\n${problems.map((p) => `  - ${p}`).join("\n")}\n`);
     return false;
@@ -64,9 +64,14 @@ export function setup(opts = {}) {
 
   const skillStep = (name, slug, what) => {
     step(`${what} (skill ${name})`);
-    const dirs = skillDirs(agents);
-    const have = dirs.filter((d) => skillPresent(d.dir, name));
-    const missing = dirs.filter((d) => !skillPresent(d.dir, name));
+    const dirs = skillDirs(agents).map((d) => ({ ...d, present: skillPresent(d.dir, name) }));
+    if (agents.some((a) => a.host === "Antigravity")) {
+      // Present also when it is incomplete or in two folders: the check at the end says what is wrong.
+      const { dir, both } = antigravitySkill(name);
+      dirs.push({ dir: both ? both.map((d) => path.dirname(d)).join(" and ") : dir ? path.dirname(dir) : "every folder Antigravity reads", hosts: ["Antigravity"], present: Boolean(dir || both) });
+    }
+    const have = dirs.filter((d) => d.present);
+    const missing = dirs.filter((d) => !d.present);
     if (!missing.length) {
       process.stdout.write("  already installed for every agent found; left as it is\n");
       return;
