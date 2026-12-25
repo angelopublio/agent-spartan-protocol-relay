@@ -28,9 +28,9 @@ release-please opens a release pull request from Conventional Commit messages on
 | Binding | Host | Client context | Model | Effort |
 | --- | --- | --- | --- | --- |
 | planner | Claude Code | personal | claude-opus-5-6 | high |
-| reviewer.plan | Grok | personal | grok-4.7 | high |
-| implementer | Claude Code | personal | claude-opus-5-6 | high |
-| reviewer.implementation | Grok | personal | grok-4.7 | high |
+| reviewer.plan | Antigravity | personal | gemini-4-neon | high |
+| implementer | Antigravity | personal | gemini-4-neon | high |
+| reviewer.implementation | Claude Code | personal | claude-opus-5-6 | high |
 
 ## Spartan tasks
 
