@@ -231,8 +231,130 @@ export function inputBoxBusy(screen) {
 // collapsed placeholder anywhere in the reading counts here: pressing Enter on a pane whose
 // prompt was already accepted costs an empty submission, while missing the dropped Enter
 // costs the round, and this is only ever asked after herdr has reported the prompt stalled.
-export function hasPendingPaste(screen) {
+//
+// A host with a reader of its own is read strictly instead: there the Enter is pressed only when
+// the box holds the whole `prompt` the relay sent.
+export function hasPendingPaste(screen, { kind = null, prompt = "" } = {}) {
+  const { holdsPrompt } = hostScreen(kind);
+  if (holdsPrompt) return holdsPrompt(screen, prompt);
   return /\[Pasted text #\d+[^\]]*\]/.test(screen || "") || inputBoxBusy(screen);
+}
+
+// Antigravity CLI draws its input box as a ">" line between two rules, with one footer line below.
+// A question replaces the box, and ends with a row of keys above "esc to cancel". Everything here
+// is compared without white space, so it does not matter where a narrow pane wrapped it.
+const AGY_RULE_RE = /^\s*─{20,}\s*$/;
+const AGY_KEYS_RE = /^[↑↓/]*Navigate·(?:tabAmend|ffulldiff|enterConfirm|enterSelect·escSkip)[^─]{0,120}$/i;
+const AGY_TRUST = "Do you trust the contents of this project?";
+const AGY_QUESTION = "a question to answer in the pane";
+// What an empty box shows. Text that is not one of these is taken for unsent text.
+// A narrow pane cuts a hint and ends it with three dots.
+const AGY_IDLE_HINTS = ["Plan mode: research & plan only (shift+tab to cycle)", "Accept-edits mode: file edits auto-approved (shift+tab to cycle)"].map(squash);
+function agyIdleHint(content) {
+  const text = squash(content);
+  const [, cut] = text.match(/^(.*mode:.+)\.\.\.$/) || [];
+  return !text || AGY_IDLE_HINTS.some((hint) => hint === text || (cut && hint.startsWith(cut)));
+}
+
+function squash(text) {
+  return String(text).replace(/\s+/g, "");
+}
+
+// The input box and what is below it, when they are the last things drawn, or null. What runs in
+// the background is listed between the box and one more rule, a line for each.
+function agyBox(screen) {
+  const lines = String(screen || "").split("\n");
+  const rules = lines.flatMap((l, i) => (AGY_RULE_RE.test(l) ? [i] : []));
+  const bottom = rules.at(-1);
+  const between = (from) => lines.slice(rules.at(from) + 1, rules.at(from + 1)).filter((l) => l.trim());
+  const listed = rules.length > 2 && /^\s*● /.test(between(-2)[0] || "") ? between(-2) : [];
+  const [top, end] = listed.length ? [rules.at(-3), rules.at(-2)] : [rules.at(-2), bottom];
+  if (top === undefined || !/^\s{0,2}>(?:\s|$)/.test(lines[top + 1])) return null;
+  return {
+    content: lines.slice(top + 1, end).join("\n").replace(">", ""),
+    listed,
+    footer: lines.slice(bottom + 1).map((l) => l.trim()).filter(Boolean),
+  };
+}
+
+// The right side of the footer: the mode, the model and its effort, then what is running, then a
+// word about other sessions that wait for an answer. In a narrow pane agy leaves parts out, and a
+// count of what is running is the first to go.
+const AGY_MODE = "(?:plan|accept-edits|auto) · [^·]+(?: · (?:none|low|medium|high|xhigh|max))?";
+const AGY_OTHERS = "⚑ \\d+ needs? you · \\S+ agents";
+const AGY_IDLE_RE = new RegExp(`^(?:${AGY_MODE})?(?: · )?(?:${AGY_OTHERS})?$`);
+const AGY_TYPING_RE = new RegExp(`^${AGY_MODE}$`);
+const AGY_COUNT_RE = /(?:^|\s)[1-9]\d* (?:subagents?|tasks?(?:\(s\))?)(?=\s|$)/;
+
+// What an idle box says of the background: `busy` when something is listed or counted, `none` when
+// nothing is and the footer has a form that was seen, and `unknown` for every other form.
+function agyRunning({ listed, footer }) {
+  const [, right] = (footer.length === 1 && footer[0].match(/^\? for shortcuts(?:\s+(.*))?$/)) || [null, null];
+  if (right === null) return "unknown";
+  if (listed.length || AGY_COUNT_RE.test(right || "")) return "busy";
+  return AGY_IDLE_RE.test(right || "") ? "none" : "unknown";
+}
+
+function agyBackground(screen) {
+  const box = agyBox(screen);
+  return box ? agyRunning(box) : "unknown";
+}
+
+function agyDialog(screen) {
+  const lines = tail(screen, SCREEN_LINES);
+  for (let n = 1; n <= FOOTER_LINES && n <= lines.length; n++) {
+    const keys = squash(lines.slice(-n).join(""));
+    if (!AGY_KEYS_RE.test(keys)) continue;
+    const above = squash(lines.slice(0, -n).slice(-HEADING_LINES).join(""));
+    return { title: /·enterConfirm/i.test(keys) && above.includes(squash(AGY_TRUST)) ? AGY_TRUST : AGY_QUESTION, options: [] };
+  }
+  const box = agyBox(screen);
+  const typing = box?.footer.length === 1 && AGY_TYPING_RE.test(box.footer[0]);
+  if (box && (typing || agyRunning(box) !== "unknown" || /^esc to cancel\b/.test(box.footer[0] || ""))) return null;
+  return numberedChoice(screen) && { title: AGY_QUESTION, options: [] };
+}
+
+function agyPendingPrompt(screen) {
+  const box = agyBox(screen);
+  return Boolean(box) && !agyIdleHint(box.content);
+}
+
+// A collapsed paste does not say whose text it holds, and a part of the prompt is not the prompt,
+// so only the whole of it counts, in a box whose footer is known. While the box holds text, the
+// footer shows the mode, the model and the effort, and nothing before them.
+function agyHoldsPrompt(screen, prompt) {
+  const { footer } = agyBox(screen) || {};
+  return agyBoxHolds(screen, prompt) && footer.length === 1 && AGY_TYPING_RE.test(footer[0]);
+}
+// The same whatever the footer says, for a caller that has to tell a sent prompt from an unsent one.
+function agyBoxHolds(screen, prompt) {
+  const box = agyBox(screen);
+  return Boolean(box && squash(prompt)) && squash(box.content) === squash(prompt);
+}
+
+// The mode the footer names, idle or with text in the box, or null for any footer but those two.
+const AGY_NAMED_RE = new RegExp(`^(?:\\? for shortcuts\\s+)?(?=(plan|accept-edits|auto) )${AGY_MODE}(?: · ${AGY_OTHERS})?$`);
+function agyMode(screen) {
+  const { footer } = agyBox(screen) || {};
+  return (footer?.length === 1 && footer[0].match(AGY_NAMED_RE)?.[1]) || null;
+}
+
+// What a session prints above its first prompt is a header beside a logo, with the account that is
+// signed in. It is no part of a round's response, so all of it is left out of what is kept. When
+// the pane changes its width it is drawn again further down, in a narrow pane without the logo:
+// then it is the version alone on a line, with the account, the model and the folder below it.
+const AGY_VERSION_RE = /^\s*Antigravity CLI \d[\w.-]*\s*$/;
+const AGY_HEADER_LINES = 4;
+function agyTranscript(output) {
+  const lines = String(output || "").split("\n");
+  const first = lines.findIndex((l, i) => AGY_RULE_RE.test(l) && /^\s{0,2}>(?:\s|$)/.test(lines[i + 1] || ""));
+  let left = 0;
+  const kept = lines.slice(Math.max(first, 0)).filter((l) => {
+    if (AGY_VERSION_RE.test(l)) left = AGY_HEADER_LINES;
+    else if (!l.trim()) left = 0;
+    return !(left-- > 0) && !/^\s*[▀▄█▌▐]/.test(l);
+  });
+  return kept.join("\n");
 }
 
 // The generic reader: the dialog shape every host in the table draws some version of, the
@@ -260,10 +382,30 @@ export const HOST_SCREENS = {
   cursor: { ...GENERIC },
   // Grok: its question about trusting a directory, plus numbered choices.
   grok: { ...GENERIC, dialog: (screen) => grokQuestion(screen) || numberedChoice(screen) },
+  // Antigravity: its questions, its input box, and what its footer says is still running. No model
+  // line is read: the footer shows a display name, not the identifier a binding writes.
+  agy: { ...GENERIC, dialog: agyDialog, pendingPrompt: agyPendingPrompt, holdsPrompt: agyHoldsPrompt, boxHolds: agyBoxHolds, mode: agyMode, background: agyBackground, transcript: agyTranscript },
 };
 
 export function hostScreen(kind) {
   return HOST_SCREENS[kind] || GENERIC;
+}
+
+// Why the screen of a read-only session does not show that it still is one, or null. Only for a
+// host whose footer names its mode, which the human can change with one key.
+export function modeRefusal(kind, screen) {
+  if (hostScreen(kind).mode(screen) === "plan") return null;
+  return "the footer of its pane does not say that it is in the mode `plan`. Make that pane wider, answer what waits in other agy sessions, then run the same command again";
+}
+
+// Whether herdr's `idle` or `done` is not enough to call a round of this kind finished, because the
+// host is at its prompt while a subagent or a task goes on.
+export const watchesBackground = (kind) => Boolean(hostScreen(kind).background);
+
+// What the screen says of work in the background: `none`, `busy` or `unknown`. A screen that is
+// empty, could not be read or is not recognised is `unknown`, never `none`.
+export function backgroundWork(kind, screen) {
+  return watchesBackground(kind) ? hostScreen(kind).background(screen) : "none";
 }
 
 // Whether a model named on a screen is the model a binding asked for.
@@ -288,6 +430,13 @@ export function sameModel(bound, onScreen) {
   if (!a || !b) return true;
   if (a === b || a.endsWith(b)) return true;
   return b.startsWith(a) && /^\d*$/.test(b.slice(a.length));
+}
+
+// A session's output as it may be kept: without a header that names the account, for a host that
+// prints one.
+export function keptOutput(kind, output) {
+  const { transcript } = hostScreen(kind);
+  return transcript ? transcript(output) : output;
 }
 
 // Why the relay must not type into this pane, or null when nothing speaks against it.

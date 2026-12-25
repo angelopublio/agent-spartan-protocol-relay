@@ -28,4 +28,4 @@ Start herdr from a plain terminal, so the herdr server does not inherit one alia
 
 - Never commit `~/.agent-profiles`, and never copy `auth.json` or other login files between aliases or machines.
 - The installer copies only the resolver and the wrapper. It never touches credential stores.
-- Grok is not wrapped. Do not install a wrapper under the name `agent` for anything but Cursor Agent CLI.
+- Grok and Antigravity CLI (`agy`) are not wrapped, so one sign-in of theirs serves every folder, whatever its alias. Do not install a wrapper under the name `agent` for anything but Cursor Agent CLI.

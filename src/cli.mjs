@@ -39,7 +39,11 @@ choice open over its input box, when the input box already holds unsent text, or
 host's status line names a model other than the one AGENTS.md binds for the round.
 A session the relay has just opened can ask a question first, such as whether you trust the
 folder. The relay never answers it: it notifies you, waits, and goes on once you have answered.
---no-pane-guard turns all of that reading off, for a pane it misreads.
+--no-pane-guard turns all of that reading off, for a pane it misreads. Two checks of Antigravity
+stay on: a round is finished only when its footer shows no subagent or task running, and a
+read-only session is refused unless its footer names the mode plan and agy, as far as its files and
+lists say, has nothing saved that could let it write: no such permission rule, MCP server, hook,
+custom agent, plugin with a sign-in of its own, statusLine or title.
 
 It reads the Next Handoff a Spartan round wrote into the task file, opens the bound host,
 sends the prompt, waits, and carries a read-only reviewer's result back to the planner or

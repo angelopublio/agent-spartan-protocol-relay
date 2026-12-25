@@ -48,13 +48,13 @@ herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --model <mod
 herdr agent read "$A" --source recent --lines 40; sleep 10; herdr agent read "$A" --source recent --lines 40
 ```
 
-Read both screens before you prompt. herdr can report `idle` while the host asks a question, and a prompt typed over it is lost or answers it. Claude Code asks `Trust this folder?`, and with `--add-dir` also `Adding a new directory:`; Grok asks `Do you trust the contents of this directory?`. `agent_not_ready` from `herdr agent start` usually means the same. If a question is open, send nothing to that pane, name the pane and the question to the human, and read the screen twice again once they have answered. When neither screen shows one:
+Read both screens before you prompt. herdr can report `idle` while the host asks a question, and a prompt typed over it is lost or answers it. Claude Code asks `Trust this folder?`, and with `--add-dir` also `Adding a new directory:`; Grok asks `Do you trust the contents of this directory?`, and Antigravity `Do you trust the contents of this project?`. `agent_not_ready` from `herdr agent start` usually means the same. If a question is open, send nothing to that pane, name the pane and the question to the human, and read the screen twice again once they have answered. When neither screen shows one:
 
 ```sh
 herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ..."
 ```
 
-When `spartan-relay ops-root` prints a folder other than the checkout, the planner still starts in the checkout, but it needs access to that folder and has to be told about it. Only Claude Code can be the producer then:
+When `spartan-relay ops-root` prints a folder other than the checkout, the planner still starts in the checkout, but it needs access to that folder and has to be told about it. Only Claude Code and Antigravity can be the producer then:
 
 ```sh
 OPS=$(cd <repo> && spartan-relay ops-root)
@@ -63,6 +63,15 @@ herdr agent start "$A" --kind claude --pane "$P" --timeout 60000 -- --add-dir "$
 herdr agent prompt "$A" "/spartan Act as planner. Create spartan/tasks/NNNN-slug.md ...
 
 Paths under \`spartan/\` and \`.spartan-relay/\` are relative to the operational root: \`$OPS\`."
+```
+
+An Antigravity planner starts the same way, with `--kind agy` and its own arguments: `--mode accept-edits --sandbox`, the settings that let it read its skill without asking and keep its list of running tasks in view, `--add-dir` only when the operational root is another folder, and `--model` and `--effort`, where `max` is written `xhigh`. The relay does not check the model of a session you start: with a model or an effort it does not have, agy shows a warning and opens on another model, so read the model in its footer before you go on. The relay checks the model and the effort only for a session that it starts itself, not for one it continues with, so a planner on the wrong model has to be closed. Its pane is titled `planner (agy gemini-neon)` for `gemini-4-neon`. `SKILL` is the real folder of the copy it loads, which `spartan-relay doctor` names in its `skill spartan … (Antigravity)` row:
+
+```sh
+SKILL=$(cd <skill-folder>/spartan && pwd -P)
+herdr agent start "$A" --kind agy --pane "$P" --timeout 60000 -- --mode accept-edits --sandbox \
+  --settings "{\"toolPermission\":\"proceed-in-sandbox\",\"showFeedbackSurvey\":false,\"hideActiveItems\":false,\"permissions\":{\"allow\":[\"read_file($SKILL)\"]}}" \
+  --add-dir "$OPS" --model <model> --effort <effort>
 ```
 
 The relay refuses to adopt a session that works in another checkout, and it cannot see whether a session has the flag: one without it stops at its own permission prompt when it first touches the task.
@@ -112,6 +121,26 @@ herdr agent wait <name> --until done --until idle --until blocked --timeout <mil
 ```
 
 herdr reads some hosts, Cursor among them, from the bottom lines of their pane, so a status can flicker. Before acting on `idle` or `done`, check it again after about 15 seconds, and trust the task file over the status.
+
+Antigravity is at its prompt, and `idle` or `done` for herdr, while a subagent or a background task of its own goes on. It then lists them between its input box and its footer, one line each that starts with `●`. That round is not finished: read the pane, and wait until the list is gone. The relay does the same before it counts a round, and says that it waits.
+
+Antigravity's questions end in a row of keys. `tab Amend` or `f full diff` is a permission, `enter Select · esc Skip` a question of the agent's own, and `enter Confirm` the trust question. Never answer one for the human. A permission has several "always allow" choices. The one that says `Persist to settings.json` saves a rule for every later session on the machine, and the relay then refuses Antigravity as a reviewer until the rule is removed with `/permissions` in agy. When a run stops for that, tell the human the scope and the kind of rule the message names. For a reviewer the safe answer is No, also to a workflow, whose script would run outside the sandbox; say so when you name such a question to the human.
+
+The relay opens an Antigravity reviewer or arbiter only when nothing on the machine or in the repositories could make it writable, as far as agy's files and lists say. It also refuses one for any of these. Each message says what to do, so pass it on, and change nothing yourself: these are the human's settings.
+
+| The message names | What it means |
+| --- | --- |
+| `mcp_config.json` or `mcp.json` | An MCP server is configured for Antigravity. Whoever wants to keep it binds another host as reviewer. |
+| `hooks.json`, `agents`, `agents.json`, `plugins.json` or `.gemini/config.json` | It is there, even if empty or switched off. |
+| `auth.json` or `remote_auth.json` of a plugin | The plugin brings its own sign-in, which its commands could use during a review, by Antigravity's documentation. Its changelog names the second file with the first. What either does in a session was not tried. Whoever wants to keep the plugin binds another host as reviewer. |
+| `statusLine` or `title` | Agy runs their command by itself. |
+| `config.json` or a project | It holds something the relay does not know, such as a setting of the Antigravity app. |
+| A version, a system, or another file | Only agy 1.6.4 on macOS was examined. After an update, the reviewer needs another host until a release of the relay knows the new version. |
+| The mode `plan` | The footer does not show it: the pane is too narrow, another agy session waits for an answer, or the mode was changed. |
+
+None of this stops Antigravity as planner or implementer, but a custom `statusLine` can hide the footer the relay reads, so it should not be used there either. When a reviewer is refused, the human can bind another host as reviewer in `AGENTS.md` and keep Antigravity as producer.
+
+Before it starts any Antigravity session, the relay also asks `agy` whether it accepts the arguments. `agy could not validate the launch arguments` means that no session was started, and the relay does not know why: compare the row in `AGENTS.md` with `agy models` first, where `max` stands for `xhigh`. `agy did not answer in time` often means that it is signed out, and a sign-in page may be open in the browser. Signing in belongs to the human.
 
 Cursor shows a `1 task` line while it waits on a background shell, which pushes its working hint out of herdr's detection region. Install the fix once per machine with the plugin action *Spartan: install Cursor detection fix*.
 

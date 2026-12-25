@@ -10,7 +10,7 @@ Run these and report what you find:
 node --version        # 20 or newer
 git --version
 herdr --version       # 0.9.0 or newer
-command -v claude codex cursor-agent grok
+command -v claude codex cursor-agent grok agy
 ```
 
 If Node.js, Git or herdr is missing or too old, stop and tell your user what to install: Node.js from https://nodejs.org or their version manager, herdr from https://herdr.dev. At least one agent CLI must be present. Never sign in to an agent CLI for the user and never read credential files.
@@ -37,7 +37,7 @@ What setup installs when it is missing, and never replaces when present:
 spartan-relay doctor
 ```
 
-Report every line marked `✖` with its suggested fix. A skill line fails when `SKILL.md` is missing, when a file it references beside itself is missing, or when the same skill is installed more than once under that host's skill folder. Run `doctor` from inside a repository to also check that repository's `AGENTS.md` bindings and `.gitignore`, and whether each bound host trusts its folders. Trusting a folder is your user's decision, so report the command such a row gives and do not run it. Rows about task files that start with `•` are information, not something to fix: mention them, and commit nothing.
+Report every line marked `✖` with its suggested fix. A skill line fails when `SKILL.md` is missing, when a file it references beside itself is missing, or when the same skill is installed more than once under that host's skill folder. For Antigravity, which reads several folders, the line is about the one copy it would load, and it also fails when two folders of equal standing have the skill. Run `doctor` from inside a repository to also check that repository's `AGENTS.md` bindings and `.gitignore`, and whether each bound host trusts its folders. Trusting a folder is your user's decision, so report the command such a row gives and do not run it. Rows about task files that start with `•` are information, not something to fix: mention them, and commit nothing.
 
 ## 4. Prepare a repository, if your user asks
 
