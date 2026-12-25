@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+
+### Features
+
+* support Antigravity CLI as producer and reviewer ([9ed5cd1](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/9ed5cd196f070fe97b17c131f69b9e9e50b2d429))
+* support Antigravity CLI as producer and reviewer ([3715ae8](https://github.com/angelopublio/agent-spartan-protocol-relay/commit/3715ae86e28847c26b6f5a55929297077b4a3e42))
+
 ## [0.6.0](https://github.com/angelopublio/agent-spartan-protocol-relay/compare/v0.5.0...v0.6.0) (2026-12-24)
 
 
